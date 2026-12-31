@@ -1819,12 +1819,12 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
 
   /* 左侧固定导航：按实际存在的区块生成，带条目数 */
   const navItems = [];
-  if (freshRows && freshRows.length) navItems.push({ href: '#fresh', label: '数据源新鲜度', n: freshRows.length });
   if (kwInfo) navItems.push({ href: '#keywords', label: '搜索关键词', n: kwGroups.length });
   navItems.push({ href: '#top10', label: 'TOP10 推荐', n: top.length });
   navItems.push({ href: '#others', label: '其余带安全分的技能', n: rest.length });
   navItems.push({ href: '#pending', label: '待补安全评分', n: pending.length });
   navItems.push({ href: '#method', label: '评分口径', n: null });
+  if (freshRows && freshRows.length) navItems.push({ href: '#fresh', label: '数据源新鲜度', n: freshRows.length });
   if (srcInfo) navItems.push({ href: '#sources', label: '数据源清单', n: srcInfo.builtin.length + srcInfo.discovered.length });
   if (usage) navItems.push({ href: '#cost', label: '本次运行消耗', n: null });
 
@@ -1899,9 +1899,8 @@ ${sidenav}
     <span><b>${pending.length}</b> 条待补安全评分</span>
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
-  ${freshSection}
   ${kwSection}
-  <nav class="sticky"><a href="#keywords">搜索关键词</a>${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}<a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${srcInfo ? '<a href="#sources">数据源清单</a>' : ''}${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
+  <nav class="sticky"><a href="#keywords">搜索关键词</a><a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}${srcInfo ? '<a href="#sources">数据源清单</a>' : ''}${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
     ${topSection}
@@ -1934,6 +1933,7 @@ ${sidenav}
     </div>
     <p class="note">数据来源：skills.sh 审计 API、GitHub API、ClawHub 站内、SkillsReview。生成脚本：<code>skill-scan.mjs --curate --audit --html</code>。</p>
   </section>
+  ${freshSection}
   ${srcSection}
   ${costSection}
   <footer>${htmlEsc(keyword)} 技能推荐 · 由 skill-scan.mjs 生成 · 单文件离线可用</footer>
