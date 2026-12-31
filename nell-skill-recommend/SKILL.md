@@ -101,6 +101,8 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
 - `--usage <file>`：传入本次运行的 token 用量 JSON（`{"total":123,"input":80,"output":43,"model":"...","source":"..."}`），页面的「本次运行消耗」会显示它；
 - `--render <scan.json>`：不重新检索，直接用已有 JSON 重渲染结果页（事后补 token 用量时用，避免重跑一遍）；
+- `--fresh-days <n>`：数据源新鲜度阈值（默认 7 天）。超过阈值的本地快照会在检索前自动重新拉取；
+- `--fresh-check`：只做新鲜度检查并输出表格，不检索（排查数据源用）；
 - `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
 - 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
 - 关键词组越多耗时越长；`--kw-limit` 控制每组在结果页显示多少条，`--kw-candidates` 控制送去审计的候选上限。
@@ -108,6 +110,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 脚本内部流水线：
 
 ```
+freshnessRows() 数据源新鲜度检查（阈值 --fresh-days）→ 过期就重新拉取
 loadKwFile()   读关键词组
   → analyseKeywords()  核心词命中 / 词数 / 泛化词 / 组间重叠 → 选出最优组
   → 写关键词清单文档（清单 + 分析 + 命中数）

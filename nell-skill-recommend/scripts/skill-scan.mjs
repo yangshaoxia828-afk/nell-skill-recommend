@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -53,6 +53,7 @@ let KW_LIMIT = KW_DEFAULT_LIMIT;
 let KW_CANDIDATES = KW_DEFAULT_CANDIDATES;
 let USAGE_FILE = null;
 let RENDER_FROM = null;
+let FRESH_DAYS = 7;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -65,6 +66,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--kw-doc') KW_DOC = v;
     else if (a === '--usage') USAGE_FILE = v;
     else if (a === '--render') RENDER_FROM = v;
+    else if (a === '--fresh-days') FRESH_DAYS = Number.isFinite(Number(v)) ? Math.max(1, Number(v)) : 7;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -72,7 +74,7 @@ for (let i = 0; i < argv.length; i++) {
 }
 const KEYWORDS = POS.length ? POS : ['upwork'];
 const USE_BROWSER = !FLAGS.has('--no-browser');
-const FORCE_LINKLY = FLAGS.has('--linkly-refresh');
+let FORCE_LINKLY = FLAGS.has('--linkly-refresh');
 const CURATE_ONLY = FLAGS.has('--curate');
 const AUDIT = FLAGS.has('--audit');
 
@@ -225,6 +227,102 @@ function cacheList(prefix) {
   return out;
 }
 
+/* ───────────────────────── 数据源新鲜度检查 ───────────────────────── */
+
+/** 本地 Linkly 快照：数据日期、距今天数、文件数 */
+function linklySnapshot() {
+  const hits = cacheList('linkly-');
+  if (!hits.length) return { date: '', ageDays: null, files: 0 };
+  const dates = [...new Set(hits.map((h) => h.date))].filter((d) => d !== '未知').sort();
+  const date = dates[dates.length - 1] || '';
+  const files = hits.filter((h) => h.date === date).length;
+  const ageDays = date ? Math.max(0, Math.floor((Date.now() - Date.parse(`${date}T00:00:00Z`)) / 864e5)) : null;
+  return { date, ageDays, files };
+}
+
+/** 各数据源的取数方式与新鲜度（阈值：FRESH_DAYS 天） */
+function freshnessRows() {
+  const lk = linklySnapshot();
+  const rows = [
+    { source: 'skills.sh 搜索 API', mode: '实时', detail: '每次检索都联网取', ageDays: null, state: 'live' },
+    { source: 'ClawHub 搜索 API', mode: '实时', detail: '每次检索都联网取', ageDays: null, state: 'live' },
+    { source: 'KillerSkills', mode: '实时', detail: '每次检索都联网取', ageDays: null, state: 'live' },
+    { source: 'Linkly 跨源 CSV', mode: '本地快照', detail: '', ageDays: lk.ageDays, state: 'live' },
+    { source: 'GitHub 仓库信息 / 目录树 / SKILL.md 描述', mode: '本地缓存', detail: '缓存 12–24 小时，过期自动重取', ageDays: null, state: 'auto' },
+    { source: 'ClawHub 站内统计 · SkillsReview 评价', mode: '本地缓存', detail: '缓存 12 小时，过期自动重取', ageDays: null, state: 'auto' },
+  ];
+  const row = rows[3];
+  if (lk.ageDays === null) {
+    row.state = 'miss';
+    row.detail = '本地无快照（首次会联网拉取）';
+  } else if (lk.ageDays > FRESH_DAYS) {
+    row.state = 'stale';
+    row.detail = `数据日期 ${lk.date}，距今 ${lk.ageDays} 天，超过 ${FRESH_DAYS} 天阈值`;
+  } else {
+    row.state = 'fresh';
+    row.detail = `数据日期 ${lk.date}，距今 ${lk.ageDays} 天（阈值 ${FRESH_DAYS} 天）`;
+  }
+  return rows;
+}
+
+/** 过期就重新拉取：目前只有 Linkly 快照需要手动触发，其余源本来就是实时或短缓存 */
+function planRefresh(rows) {
+  const actions = [];
+  for (const r of rows) {
+    if (r.state === 'stale' && r.source.startsWith('Linkly')) {
+      FORCE_LINKLY = true;
+      actions.push(`${r.source}：${r.detail} → 重新拉取最新快照`);
+    }
+  }
+  return actions;
+}
+
+/** 检索完用真实结果回填状态（拿到新的数据日期、实时源是否无响应） */
+function applySearchOutcome(rows, all, forced) {
+  const lkRes = all.find((s) => s.source === 'Linkly 跨源数据');
+  const row = rows.find((r) => r.source.startsWith('Linkly'));
+  if (row) {
+    const m = (lkRes && (lkRes.note || '').match(/数据日期 (\d{4}-\d{2}-\d{2})/));
+    if (m) {
+      const ageDays = Math.max(0, Math.floor((Date.now() - Date.parse(`${m[1]}T00:00:00Z`)) / 864e5));
+      row.ageDays = ageDays;
+      row.detail = `数据日期 ${m[1]}，距今 ${ageDays} 天（阈值 ${FRESH_DAYS} 天）`;
+      row.state = forced ? 'refreshed' : (ageDays > FRESH_DAYS ? 'stale' : 'fresh');
+    } else if (lkRes && /失败|无响应|跳过/.test(lkRes.note || '')) {
+      row.state = 'stale';
+      row.detail = `刷新失败，沿用旧快照（${(lkRes.note || '').slice(0, 50)}）`;
+    }
+  }
+  for (const s of all) {
+    const r = rows.find((x) => x.source === s.source || x.source.startsWith(s.source));
+    if (r && r.state === 'live' && /无响应|失败/.test(s.note || '')) {
+      r.state = 'dead';
+      r.detail = `本次无响应（${String(s.note).slice(0, 40)}）`;
+    }
+  }
+  return rows;
+}
+
+const FRESH_STATE_TEXT = {
+  live: '实时',
+  fresh: '最新',
+  stale: '已过期',
+  refreshed: '已重新拉取',
+  miss: '无快照',
+  auto: '过期自动重取',
+  dead: '本次无响应',
+};
+
+function printFreshness(rows, actions) {
+  console.error(`\n🔎 数据源新鲜度检查（阈值 ${FRESH_DAYS} 天）`);
+  for (const r of rows) {
+    console.error(`  · ${r.source}　[${r.mode}]　${r.detail}　→ ${FRESH_STATE_TEXT[r.state] || r.state}`);
+  }
+  if (actions.length) {
+    for (const a of actions) console.error(`  ↻ ${a}`);
+  }
+}
+
 /* ───────────────────────── 源 1：skills.sh ───────────────────────── */
 
 async function searchSkillsSh(kw) {
@@ -327,22 +425,28 @@ async function searchKillerSkills(kw) {
 async function searchLinkly(kw) {
   const out = { source: 'Linkly 跨源数据', items: [], note: '' };
   const kwl = kw.toLowerCase();
-  const csvs = new Map();   // file -> csv
+  let csvs = new Map();   // file -> csv
   let date = '缓存';
+
+  // 本地缓存始终读一份：既是常规路径，也是刷新失败时的回退
+  const cachedCsvs = new Map();
+  let cachedDate = '';
+  for (const hit of cacheList('linkly-')) {
+    const f = hit.file.replace(/^linkly-\d{4}-\d{2}-\d{2}-/, '');
+    cachedCsvs.set(f, hit.content);
+    cachedDate = hit.date;
+  }
 
   // 优先用本地缓存（不限 24h，GitHub 限流时也能跑），避免每次都打 GitHub API
   if (!FORCE_LINKLY) {
-    for (const hit of cacheList('linkly-')) {
-      const f = hit.file.replace(/^linkly-\d{4}-\d{2}-\d{2}-/, '');
-      csvs.set(f, hit.content);
-      date = hit.date;
-    }
+    for (const [f, c] of cachedCsvs) csvs.set(f, c);
+    if (csvs.size) date = cachedDate;
   }
 
   if (!csvs.size) {
     try {
       const tree = await getJSON('https://api.github.com/repos/LinklyAI/best-skills/git/trees/HEAD?recursive=1');
-      if (!tree || !tree.tree) { out.note = '取仓库树失败'; return out; }
+      if (!tree || !tree.tree) { out.note = '取仓库树失败'; if (cachedCsvs.size) { csvs = cachedCsvs; date = cachedDate; out.note += `，沿用 ${date} 的本地快照`; } return out; }
       const dates = [...new Set(tree.tree
         .map((t) => (t.path.match(/^data\/(\d{4}-\d{2}-\d{2})\//) || [])[1])
         .filter(Boolean))].sort();
@@ -366,6 +470,11 @@ async function searchLinkly(kw) {
       }
     } catch (e) {
       out.note = `跳过：${e.message}`;
+      if (cachedCsvs.size) {
+        csvs = cachedCsvs;
+        date = cachedDate;
+        out.note += `；刷新失败，沿用 ${date} 的本地快照`;
+      }
       return out;
     }
   }
@@ -1278,6 +1387,20 @@ const HTML_STYLE = `
   .cmdrow button{font-family:var(--mono);font-size:12px;padding:4px 10px;border:1px solid var(--line);background:var(--paper-2);
     color:var(--ink-2);cursor:pointer;border-radius:2px}
   .cmdrow button:hover{border-color:var(--accent);color:var(--accent-ink)}
+  /* 左侧固定导航 */
+  .sidenav{position:fixed;top:0;left:0;bottom:0;width:216px;padding:26px 16px 26px 22px;border-right:1px solid var(--line);
+    background:rgba(246,242,234,.93);backdrop-filter:blur(8px);overflow-y:auto;z-index:6}
+  .sidenav .navtitle{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--ink-3);text-transform:uppercase;margin-bottom:4px}
+  .sidenav .navsub{font-family:var(--mono);font-size:11px;color:var(--ink-3);margin-bottom:16px;line-height:1.5}
+  .sidenav a{display:flex;align-items:baseline;gap:8px;padding:8px 10px;margin-bottom:2px;font-size:13px;color:var(--ink-2);
+    text-decoration:none;border-left:2px solid transparent;border-radius:0 2px 2px 0;transition:color .15s,border-color .15s,background .15s}
+  .sidenav a:hover{color:var(--accent-ink);border-left-color:var(--line);background:var(--paper-2)}
+  .sidenav a.active{color:var(--accent-ink);border-left-color:var(--accent);font-weight:600;background:var(--paper-2)}
+  .sidenav .n{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+  .sidenav a.active .n{color:var(--accent-ink)}
+  .sidenav .foot{margin-top:22px;padding-top:14px;border-top:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--ink-3);line-height:1.6}
+  @media (max-width:1180px){ .sidenav{display:none} }
+  @media (min-width:1181px){ body{padding-left:234px} }
   footer{margin-top:70px;border-top:1px solid var(--line);padding-top:20px;font-size:12px;color:var(--ink-3);font-family:var(--mono)}
   @media (max-width:720px){
     .row{grid-template-columns:44px 1fr;gap:14px}
@@ -1288,7 +1411,7 @@ const HTML_STYLE = `
   }
 `;
 
-function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null) {
+function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const top = sorted.slice(0, 10);
   const rest = sorted.slice(10);
@@ -1399,6 +1522,39 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
 
   const topCount = kwBest ? `${kwBest.hits} 条命中 · ${kwBest.scored} 条有第三方评分` : `${top.length} 条`;
 
+  /* 左侧固定导航：按实际存在的区块生成，带条目数 */
+  const navItems = [];
+  if (freshRows && freshRows.length) navItems.push({ href: '#fresh', label: '数据源新鲜度', n: freshRows.length });
+  if (kwInfo) navItems.push({ href: '#keywords', label: '搜索关键词', n: kwGroups.length });
+  navItems.push({ href: '#top10', label: 'TOP10 推荐', n: top.length });
+  navItems.push({ href: '#others', label: '其余带安全分的技能', n: rest.length });
+  navItems.push({ href: '#pending', label: '待补安全评分', n: pending.length });
+  if (usage) navItems.push({ href: '#cost', label: '本次运行消耗', n: null });
+  navItems.push({ href: '#method', label: '评分口径', n: null });
+
+  const sidenav = navItems.length ? `<nav class="sidenav">
+    <div class="navtitle">目录</div>
+    <div class="navsub">${htmlEsc(keyword)}<br>${today}</div>
+    ${navItems.map((it, i) => `<a href="${it.href}"${i === 0 ? ' class="active"' : ''}>${htmlEsc(it.label)}${it.n !== null ? `<span class="n">${it.n}</span>` : ''}</a>`).join('')}
+    <div class="foot">生成脚本<br>skill-scan.mjs<br>单文件离线可用</div>
+  </nav>` : '';
+
+  /* 数据源新鲜度：检索前检查的结果 */
+  const FRESH_CLS = { live: 'good', fresh: 'good', refreshed: 'good', auto: '', stale: 'warn', miss: 'warn', dead: 'warn' };
+  const freshSection = freshRows && freshRows.length ? `<section id="fresh">
+    <div class="sec-head"><h2>数据源新鲜度</h2><span class="n">检索前检查 · 阈值 ${FRESH_DAYS} 天</span></div>
+    <table>
+      <thead><tr><th>数据源</th><th>取数方式</th><th>说明</th><th>状态</th></tr></thead>
+      <tbody>${freshRows.map((r) => `<tr>
+        <td>${htmlEsc(r.source)}</td>
+        <td class="small">${htmlEsc(r.mode)}</td>
+        <td class="small">${htmlEsc(r.detail)}</td>
+        <td><span class="tag ${FRESH_CLS[r.state] || ''}">${htmlEsc(FRESH_STATE_TEXT[r.state] || r.state)}</span></td>
+      </tr>`).join('')}</tbody>
+    </table>
+    <p class="note">超过 ${FRESH_DAYS} 天的本地快照会自动重新拉取；实时源每次都联网；12–24 小时短缓存过期即自动重取。</p>
+  </section>` : '';
+
   /* 本次运行消耗：耗时（分阶段）+ 请求/缓存 + token */
   const costSection = usage ? `<section id="cost">
     <div class="sec-head"><h2>本次运行消耗</h2><span class="n">${htmlEsc(fmtMs(usage.totalMs))}</span></div>
@@ -1423,6 +1579,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
 <style>${HTML_STYLE}</style>
 </head>
 <body>
+${sidenav}
 <div class="wrap">
   <div class="kicker">${htmlEsc(keyword)} · Skill 推荐 · ${today}</div>
   <h1>10 个值得装的<br><span id="kwname">${htmlEsc(keyword)}</span> 技能</h1>
@@ -1433,8 +1590,9 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     <span><b>${pending.length}</b> 条待补安全评分</span>
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
+  ${freshSection}
   ${kwSection}
-  <nav class="sticky"><a href="#keywords">搜索关键词</a><a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
+  <nav class="sticky"><a href="#keywords">搜索关键词</a>${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}<a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
     ${topSection}
@@ -1487,6 +1645,22 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
       if (head) head.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
+  // 滚动高亮：哪个区块在视野里就点亮对应的侧栏条目
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidenav a'));
+  if (links.length && 'IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        links.forEach(function (l) {
+          l.classList.toggle('active', l.getAttribute('href') === '#' + en.target.id);
+        });
+      });
+    }, { rootMargin: '-15% 0px -72% 0px', threshold: 0 });
+    links.forEach(function (l) {
+      var t = document.querySelector(l.getAttribute('href'));
+      if (t) io.observe(t);
+    });
+  }
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var code = btn.parentNode.querySelector('code');
@@ -1698,6 +1872,14 @@ function renderKeywordDoc(kw, analysis, extra = {}) {
     for (const h of extra.hits) L.push(`| ${h.id} | ${h.label} | ${h.hits} | ${h.scored} |`);
   }
 
+  if (extra.freshness && extra.freshness.length) {
+    L.push('\n## 数据源新鲜度（检索前检查）');
+    L.push(`\n阈值：${FRESH_DAYS} 天。超过阈值的本地快照会自动重新拉取。\n`);
+    L.push('| 数据源 | 取数方式 | 说明 | 状态 |');
+    L.push('|--------|----------|------|------|');
+    for (const r of extra.freshness) L.push(`| ${r.source} | ${r.mode} | ${r.detail} | ${FRESH_STATE_TEXT[r.state] || r.state} |`);
+  }
+
   L.push('\n## 复现命令');
   L.push(`\n\`\`\`bash\n${extra.cmd || 'node skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --audit --md scan.md --json scan.json --html 推荐页.html'}\n\`\`\``);
   L.push('\n> 换一组关键词重搜：把 `--kw-file` 换成新的关键词文件，或直接 `node skill-scan.mjs "<关键词>" --audit --html 结果.html`。');
@@ -1717,6 +1899,15 @@ async function main() {
   if (RENDER_FROM) return renderOnly();
   if (KW_FILE) return mainKw();
   const runStart = Date.now();
+  const freshRows = freshnessRows();
+  const freshActions = planRefresh(freshRows);
+  printFreshness(freshRows, freshActions);
+  if (FLAGS.has('--fresh-check')) {
+    console.log('\n## 数据源新鲜度\n\n| 数据源 | 取数方式 | 说明 | 状态 |\n|--------|----------|------|------|');
+    for (const r of freshRows) console.log(`| ${r.source} | ${r.mode} | ${r.detail} | ${FRESH_STATE_TEXT[r.state] || r.state} |`);
+    return;
+  }
+  const freshForced = freshActions.length > 0;
   const all = [];
   for (const kw of KEYWORDS) {
     const kStart = Date.now();
@@ -1745,6 +1936,8 @@ async function main() {
     console.error(`  完成，${browserResults.length} 个站点`);
   }
 
+  applySearchOutcome(freshRows, all, freshForced);
+  printFreshness(freshRows, []);
   const curated = curate(all, browserResults);
   let auditRows = null;
   if (AUDIT) {
@@ -1782,6 +1975,7 @@ async function main() {
     writeFileSync(JSON_OUT, JSON.stringify({
       keywords: KEYWORDS, sources: all, browser: browserResults,
       usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+      freshness: freshRows.map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
       curated: serialiseCurate(curated),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
       ...(reputationRows ? { reputation: serialiseReputation(reputationRows) } : {}),
@@ -1796,7 +1990,7 @@ async function main() {
     if (!reputationRows) {
       console.error('HTML 需要 --audit（会一起跑口碑与综合推荐）');
     } else {
-      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE))));
+      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -1904,7 +2098,18 @@ async function mainKw() {
     return;
   }
 
-  // 2) 逐组搜索
+  // 2) 检索前的数据源新鲜度检查（超过阈值就重新拉取）
+  const freshRows = freshnessRows();
+  const freshActions = planRefresh(freshRows);
+  printFreshness(freshRows, freshActions);
+  if (FLAGS.has('--fresh-check')) {
+    console.log('\n## 数据源新鲜度\n\n| 数据源 | 取数方式 | 说明 | 状态 |\n|--------|----------|------|------|');
+    for (const r of freshRows) console.log(`| ${r.source} | ${r.mode} | ${r.detail} | ${FRESH_STATE_TEXT[r.state] || r.state} |`);
+    return;
+  }
+  const freshForced = freshActions.length > 0;
+
+  // 3) 逐组搜索
   const all = [];
   const groupResults = {};
   for (const g of analysis.groups) {
@@ -1928,7 +2133,7 @@ async function mainKw() {
     mark(`检索 ${g.label}`, Date.now() - gStart);
   }
 
-  // 3) 浏览器层只对选中的那组跑（最贵）
+  // 4) 浏览器层只对选中的那组跑（最贵）
   let browserResults = [];
   if (USE_BROWSER) {
     console.error(`\n  → 浏览器层 (SPA 站点，关键词「${best.label}») ...`);
@@ -1942,7 +2147,7 @@ async function mainKw() {
   const groupCur = {};
   for (const g of analysis.groups) groupCur[g.id] = curate(groupResults[g.id], []);
 
-  // 4) 审计 + 口碑（对合并候选集做一次，所有组共享）
+  // 5) 审计 + 口碑（对合并候选集做一次，所有组共享）
   let auditRows = null;
   let reputationRows = null;
   if (AUDIT) {
@@ -1969,7 +2174,7 @@ async function mainKw() {
     console.error(`  完成，${reputationRows.length} 条`);
   }
 
-  // 5) 每组视图：命中条目 + 已算好的分数
+  // 6) 每组视图：命中条目 + 已算好的分数
   const keyOf = (o) => `${String(o.owner || '').toLowerCase()}/${String(o.name || '').toLowerCase()}`;
   const repByKey = new Map();
   for (const r of (reputationRows || [])) repByKey.set(keyOf(r), r);
@@ -2005,15 +2210,18 @@ async function mainKw() {
     };
   });
 
-  // 6) 关键词清单补上实际命中数
+  // 7) 关键词清单补上实际命中数
+  applySearchOutcome(freshRows, all, freshForced);
+  printFreshness(freshRows, []);
   const docCmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
     + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`;
   writeFileSync(docPath, renderKeywordDoc(kw, analysis, {
     cmd: docCmd,
     hits: groupViews.map((v) => ({ id: v.id, label: v.label, hits: v.hits, scored: v.scored })),
+    freshness: freshRows,
   }));
 
-  // 7) 输出
+  // 8) 输出
   let md = `\n## 关键词清单　需求：${kw.requirement || '（未填写）'}\n\n`;
   md += `| 组 | 关键词 | 分析分 | 命中 | 结论 |\n|----|--------|--------|------|------|\n`;
   for (const v of groupViews) {
@@ -2047,6 +2255,7 @@ async function mainKw() {
       },
       keywords_searched: all.map((s) => ({ keyword: s.keyword, groupId: s.groupId, source: s.source, count: s.items.length, note: s.note || '' })),
       usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+      freshness: freshRows.map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
       sources: all, browser: browserResults,
       curated: serialiseCurate(curated),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
@@ -2065,7 +2274,7 @@ async function mainKw() {
       writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, best.label, {
         requirement: kw.requirement, core: kw.core, docPath, bestId: best.id,
         groups: groupViews, cmd: docCmd,
-      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE))));
+      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);

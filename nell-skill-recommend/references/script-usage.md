@@ -29,6 +29,8 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
 | `--usage <file>` | 传入 token 用量 JSON，页面的「本次运行消耗」会显示（脚本自己测不到 LLM token） |
 | `--render <scan.json>` | 不重新检索，用已有 JSON 重渲染结果页（补 token 用量后刷新页面用） |
+| `--fresh-days <n>` | 数据源新鲜度阈值（默认 7 天），超期快照自动重拉 |
+| `--fresh-check` | 只做数据源新鲜度检查并输出表格，不检索 |
 
 ## 多关键词模式（`--kw-file`）
 
@@ -70,6 +72,22 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 
 `reputation` 字段里每条含：`securityScore / grade / reasons / providers`（五家各自的判定）、`reputationScore`、`combined`、`desc`（原文）与 `descZh`（中文译文）。
 
+## 数据源新鲜度检查（检索前自动跑）
+
+每次检索前先看各数据源的数据有多旧，超过阈值（默认 7 天，`--fresh-days` 可调）的本地快照会**自动重新拉取**：
+
+| 数据源 | 取数方式 | 过期规则 |
+|---|---|---|
+| skills.sh / ClawHub 搜索 API | 实时 | 每次检索都联网，没有过期问题 |
+| KillerSkills | 实时 | 同上（本次实测页面无响应时会在表里标出） |
+| Linkly 跨源 CSV | 本地快照 | 数据日期距今超过阈值 → 重新拉取最新快照；拉取失败则沿用旧快照并在页面标注 |
+| GitHub 仓库信息 / 目录树 / SKILL.md 描述 | 本地缓存 | 缓存 12–24 小时，过期自动重取 |
+| ClawHub 站内统计 / SkillsReview 评价 | 本地缓存 | 缓存 12 小时，过期自动重取 |
+
+结果会出现在：控制台日志、关键词清单文档的「数据源新鲜度」一节、结果页的「数据源新鲜度」区块、JSON 的 `freshness` 字段。
+
+只看状态不检索：`node scripts/skill-scan.mjs --fresh-check`。
+
 ## 本次运行消耗（页面上有）
 
 结果页底部有「本次运行消耗」区块，内容：
@@ -81,6 +99,8 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 | 缓存命中 / 未命中 | 脚本实测 | `~/.cache/skill-scan/` 命中情况 |
 | 翻译调用次数 | 脚本实测 | MyMemory 公共接口，不消耗 LLM token |
 | 模型 token | `--usage` 传入 | 脚本自身不调用 LLM，token 由运行时统计后传入 |
+
+结果页还有**左侧固定导航栏**（宽度 ≥1181px 显示，窄屏自动隐藏）：按区块列出目录与条目数，滚动时自动高亮当前区块。
 
 `--usage` 文件格式：
 
