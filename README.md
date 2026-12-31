@@ -8,6 +8,7 @@
 skill-recommend/                       ← 本仓库（GitHub 仓库根）
 ├── README.md                          本文件（人类文档，不进 skill 包）
 ├── .gitignore
+├── LICENSE                           MIT 许可证
 ├── nell-skill-recommend.skill         可分发 zip 包
 └── nell-skill-recommend/              ← skill 包本体（官方 lint 针对这一层）
     ├── SKILL.md                       技能主文件（frontmatter + 四步流程）
@@ -84,4 +85,4 @@ node ~/.minimax/.builtin-skills/skill-creator/scripts/lint-skill.js nell-skill-r
 
 ## 许可
 
-尚未指定，推送前请自行添加 `LICENSE`。
+MIT，见 [`LICENSE`](LICENSE)。
