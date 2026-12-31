@@ -149,11 +149,11 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 发现步骤的提示词在 `references/discovery-prompts.md`（三类各 3–4 条），流程：
 
 1. 读 `references/discovery-prompts.md`，按三类提示词调用 `web_search`；
-2. 把找到的候选站写成 `sources-candidates.json`（格式见该文件）；
+2. 把找到的候选站**追加**进 `references/source-candidates.json`（累积清单，格式见 `references/discovery-prompts.md`；已有 19 个站，别重写整份，只追加新站）；
 3. 登记 + 探活（脚本负责，不联网搜索）：
 
 ```bash
-node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc 数据源/data-sources.md
+node scripts/skill-scan.mjs --sources references/source-candidates.json --sources-doc references/registry-snapshot.md
 ```
 
 4. 看清单：哪些站可达、哪些只是「已发现未接」。**接一个新源要写适配器**（脚本里 SOURCES 的一个函数），不是配置能解决的；
@@ -163,7 +163,7 @@ node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc 数�
 
 站点全景（还有哪些站、每一类干什么）在 `references/data-sources.md`；要手工审某一个 skill 时看 `references/security-audit.md`。
 
-> 注意两个同名文件别搞混：`references/data-sources.md` 是**手写整理的站点全景**（静态）；`数据源/data-sources.md` 是 `--sources-doc` **每次登记时按 registry 重新生成**的清单快照。
+> 三个别搞混：`references/data-sources.md` 是**手写整理的站点全景**（静态）；`references/source-candidates.json` 是**累积候选清单**（手写追加）；`references/registry-snapshot.md` 是 `--sources-doc` **每次登记时按 registry 重新生成**的快照。
 
 ## 第 5 步：打开结果页 + 补 token
 
@@ -205,6 +205,8 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | `references/discovery-prompts.md` | 跑数据源发现步骤时（提示词 + 候选文件格式） |
 | `references/unconnected-sources.md` | 用户问「为什么这个源没接」或决定接哪个新源时（未接入原因 + 简单接入方案） |
 | `references/data-sources.md` | 需要知道「还有哪些站点可以找 skill」时（榜单 / 补充来源 / 人工评价 / 社区渠道全景 + 接入状态） |
+| `references/source-candidates.json` | 跑数据源发现时（累积候选清单：新站追加进去，脚本逐个探活） |
+| `references/registry-snapshot.md` | 想一眼看当前登记了哪些源时（发现步骤用 `--sources-doc` 刷新的快照） |
 | `references/security-audit.md` | 用户要求手工审一个具体 skill 时（零安装的安全评测流程与五家分歧样例） |
 
 ## 边界与注意

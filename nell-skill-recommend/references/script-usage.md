@@ -40,8 +40,10 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 
 - 已接入的源写在脚本的 `BUILTIN_SOURCES`（有适配器，能真的取数）；
 - 发现步骤登记的候选写在 `~/.cache/skill-scan/sources.json`，状态一律是「已发现未接」——**登记 ≠ 接入**，接一个源要写一个适配器函数；
+- 包内两份配套文件：`references/source-candidates.json`（**累积候选清单**，新站追加进去，每个 endpoint 都是探活过的）与 `references/registry-snapshot.md`（`--sources-doc` 刷新的**当前登记快照**）；
 - `--sources` 会逐个探活候选端点：带 `{kw}` 占位符的按关键词取、路径含 api/search 的带 `q` 参数查、其余静态页只看可达性；
-- 页面「数据源清单」区块会显示已接入的源、已发现未接的站、上次发现时间与是否超期（>7 天提示该跑发现）。
+- 页面「数据源清单」区块会显示已接入的源、已发现未接的站、上次发现时间与是否超期（>7 天提示该跑发现）；
+- 每个未接源为什么没接、怎么接，写在脚本的 `UNCONNECTED_NOTES` 常量里，页面「为什么还没接」折叠块与 `references/unconnected-sources.md` 同源。
 
 ## 多关键词模式（`--kw-file`）
 

@@ -1,0 +1,253 @@
+{
+  "foundAt": "2026-12-31",
+  "note": "数据源发现：第一轮（提示词见 references/discovery-prompts.md）＋ 第二轮（来自 skill-数据源.md 的手写站点清单）",
+  "candidates": [
+    {
+      "name": "oathe.ai",
+      "url": "https://oathe.ai",
+      "category": "第三方打分",
+      "note": "verdict 四档（SAFE/CAUTION/DANGEROUS/MALICIOUS）+ trust score + 安装建议；有 /report/<owner>/<repo> 审计报告页。实测：curl 直连被拒（403/断连），浏览器层偶尔能打开但搜索框交互不稳定，暂未接入",
+      "endpoints": [
+        {
+          "url": "https://oathe.ai/skills",
+          "method": "GET",
+          "kind": "browser"
+        }
+      ]
+    },
+    {
+      "name": "ModelsAtlas",
+      "url": "https://modelsatlas.com",
+      "category": "第三方打分",
+      "note": "18,389 个已审计 skill；grade A/B + trust score + findings（含 CWE）+ 审计 commit 哈希，仓库变化会重审。实测：curl 直连 403，浏览器层 /search/?q= 路由不返回结果，暂未接入",
+      "endpoints": [
+        {
+          "url": "https://modelsatlas.com/search/?q={kw}",
+          "method": "GET",
+          "kind": "browser"
+        }
+      ]
+    },
+    {
+      "name": "skillpi.com",
+      "url": "https://skillpi.com/reviews",
+      "category": "人工评价",
+      "note": "1,180 条真人评价 / 990 个 skill / 均分 6.1，评价正文可读。实测：页面 200 可达，但无公开 JSON 接口，只能抓 HTML",
+      "endpoints": [
+        {
+          "url": "https://skillpi.com/reviews",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "agentskills.cv",
+      "url": "https://agentskills.cv",
+      "category": "人工评价",
+      "note": "社区 5 星评分 + 文字评论（部分评论者是 agent）。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://agentskills.cv/docs/agent-skills",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "skillsafe.ai",
+      "url": "https://skillsafe.ai",
+      "category": "第三方打分",
+      "note": "逐条扫描报告（PI/EX/TT/RA/YR 规则编号 + 严重度）。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://skillsafe.ai/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "skill-signal.org",
+      "url": "https://skill-signal.org",
+      "category": "热门榜单 / 第三方打分",
+      "note": "Top100 快照 + 每条 profile 含「首个风险」。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://skill-signal.org/reports/top-100-agent-skills",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "suedeai.directory",
+      "url": "https://suedeai.directory",
+      "category": "热门榜单 / 第三方打分",
+      "note": "Top100 安装量 + 「Suede Skill Check」A/B/C 评级。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://suedeai.directory/top",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "skillselion.com",
+      "url": "https://skillselion.com",
+      "category": "热门榜单",
+      "note": "83,987 工具 / 59,147 skills / 249M 安装 + 安全普查。实测：curl 403，浏览器层可访问",
+      "endpoints": [
+        {
+          "url": "https://skillselion.com/state-of-ai-agent-skills-2026",
+          "method": "GET",
+          "kind": "browser"
+        }
+      ]
+    },
+    {
+      "name": "verified-skill.com",
+      "url": "https://verified-skill.com",
+      "category": "第三方打分",
+      "note": "三级认证 + quality score。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://verified-skill.com/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "tessl.ai",
+      "url": "https://tessl.ai",
+      "category": "第三方打分",
+      "note": "quality score / impact score / risk level。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://tessl.ai/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "skillbay.sh",
+      "url": "https://skillbay.sh",
+      "category": "人工评价",
+      "note": "人工策展（每条由本人审过），上架量小。实测：页面 200 可达",
+      "endpoints": [
+        {
+          "url": "https://skillbay.sh/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "AgentGid",
+      "url": "https://agentgid.com/",
+      "category": "热门榜单",
+      "note": "安装量分布研究。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://agentgid.com/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "MrTechKing",
+      "url": "https://www.mrtechking.com/most-installed-ai-agent-skills-github",
+      "category": "热门榜单 / 第三方打分",
+      "note": "安装量榜 + 恶意软件扫描。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://www.mrtechking.com/most-installed-ai-agent-skills-github",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "Skill Registry",
+      "url": "https://skillregistry.io/",
+      "category": "热门榜单",
+      "note": "独立注册表（稳定性差）。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://skillregistry.io/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "OpenClaw Directory",
+      "url": "https://www.openclawdirectory.dev/skills",
+      "category": "热门榜单",
+      "note": "OpenClaw 目录。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://www.openclawdirectory.dev/skills",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "SkillHub CN",
+      "url": "https://skillhub.cn/",
+      "category": "热门榜单",
+      "note": "中文 skill 站；CLI 需注册，技能不安装它，只用网页/API",
+      "endpoints": [
+        {
+          "url": "https://skillhub.cn/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "SkillEmall",
+      "url": "https://skillemall.ai/",
+      "category": "第三方打分",
+      "note": "Process rating 十项参数 + Safety/Quality 拆分。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://skillemall.ai/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "MCP Skills",
+      "url": "https://mcpskills.io/",
+      "category": "第三方打分",
+      "note": "Trust score：Alive / Legit / Solid / Usable 四维。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://mcpskills.io/",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    },
+    {
+      "name": "thereisanagentforthis",
+      "url": "https://thereisanagentforthis.com/agent/clawhub",
+      "category": "第三方打分",
+      "note": "汇总 X 公开讨论做情感倾向统计。实测待探活",
+      "endpoints": [
+        {
+          "url": "https://thereisanagentforthis.com/agent/clawhub",
+          "method": "GET",
+          "kind": "html"
+        }
+      ]
+    }
+  ]
+}

@@ -5,9 +5,12 @@
 脚本自己不会联网搜索（没有可用的搜索 API），所以分工是：
 
 ```
-① 我（模型）用下面的提示词调用 web_search  →  ② 把候选站写成 sources-candidates.json
-③ 跑 skill-scan.mjs --sources sources-candidates.json   →  ④ 脚本探活、判定取数方式、登记进数据源清单
+① 我（模型）用下面的提示词调用 web_search  →  ② 把新站**追加**进 references/source-candidates.json
+③ 跑 skill-scan.mjs --sources references/source-candidates.json --sources-doc references/registry-snapshot.md
+   →  ④ 脚本探活、判定取数方式、登记进 registry，并刷新 registry-snapshot.md
 ```
+
+> `references/source-candidates.json` 是**累积清单**（现在 19 个站，含每个站的端点与备注）。跑发现时**只追加新站**，不要重写整份——里面每个 endpoint 都是探活过的，重写等于把没探过的地址塞回脚本。
 
 日常检索只读**已登记的数据源清单**，不跑发现步骤。
 
@@ -48,11 +51,13 @@
 
 | 类别 | 已收录 |
 |---|---|
-| 热门榜单 | skills.sh、ClawHub 搜索、KillerSkills、Linkly 跨源 CSV、LobeHub、TopRank、Skill Leaderboard、claudeskills.club |
-| 人工评价 | GitHub ★/fork、ClawHub 站内评论计数、SkillsReview、skillmd.com、agentskills.cv、skillpi.com |
-| 第三方打分 | skills.sh 五家审计（Gen/Socket/Snyk/Runlayer/ZeroLeaks）、KillerSkills Verified、skillmd.com AI 审计、oathe.ai、ModelsAtlas |
+| 热门榜单 | skills.sh、ClawHub 搜索、KillerSkills、Linkly 跨源 CSV、LobeHub、TopRank、Skill Leaderboard、claudeskills.club、suedeai.directory、skill-signal.org、skillselion.com、AgentGid、MrTechKing、Skill Registry、OpenClaw Directory、SkillHub CN |
+| 人工评价 | GitHub ★/fork、ClawHub 站内评论计数、SkillsReview、skillmd.com、agentskills.cv、skillpi.com、skillbay.sh、thereisanagentforthis |
+| 第三方打分 | skills.sh 五家审计（Gen/Socket/Snyk/Runlayer/ZeroLeaks）、KillerSkills Verified、skillmd.com AI 审计、oathe.ai、ModelsAtlas、skillsafe.ai、verified-skill.com、tessl.ai、SkillEmall、MCP Skills |
 
-## 候选文件格式（`sources-candidates.json`）
+完整清单见 `references/source-candidates.json`（19 个候选，带端点与探活备注）与 `references/registry-snapshot.md`（当前登记状态）。
+
+## 候选文件格式（`references/source-candidates.json`）
 
 ```json
 {
@@ -78,8 +83,8 @@
 ## 脚本用法
 
 ```bash
-# 登记 + 探活（写进 ~/.cache/skill-scan/sources.json，并输出 data-sources.md）
-node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data-sources.md
+# 登记 + 探活（写进 ~/.cache/skill-scan/sources.json，并刷新包内的 registry-snapshot.md）
+node scripts/skill-scan.mjs --sources references/source-candidates.json --sources-doc references/registry-snapshot.md
 
 # 只看登记状态与上次发现时间（判断该不该这周再跑一次）
 node scripts/skill-scan.mjs --sources-check
