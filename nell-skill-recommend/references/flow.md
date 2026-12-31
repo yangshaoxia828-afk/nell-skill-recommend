@@ -28,7 +28,7 @@
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html
+  --audit --md scan.md --json scan.json --html 推荐页.html --open
 ```
 
 单关键词的旧写法仍然可用：
@@ -48,8 +48,9 @@ bash scripts/run.sh <kw...> --audit --md scan-<kw>.md --json scan-<kw>.json --ht
 ```
 1 需求 → 需求卡（缺信息就问，最多 3 个问题）
 2 需求卡 → 3–8 组关键词 → 写 keywords.json → 脚本分析选出最优组并落清单文档
-3 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --audit --md ... --json ... --html ...
+3 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --audit --md ... --json ... --html ... --open
 4 结果 → TOP10（安全 0.6 + 口碑 0.4）+ 结果页可切换关键词 + 全量入口文件
+5 结果页已自动打开（--open）→ 直接在页面里看 / 继续追问
 ```
 
 ## 其它结果查看入口

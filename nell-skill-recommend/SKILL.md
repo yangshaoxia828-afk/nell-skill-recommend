@@ -92,12 +92,13 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html
+  --audit --md scan.md --json scan.json --html 推荐页.html --open
 ```
 
 - `--kw-file`：关键词组 JSON（走这条路径时每个组都单独搜一遍，结果页可切换）；
 - `--kw-doc`：关键词清单文档输出路径（默认与 `--kw-file` 同名 `.md`）；
 - `--audit` 必加：没有它就没有分档、五家审计、口碑与综合推荐；
+- `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
 - `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
 - 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
 - 关键词组越多耗时越长；`--kw-limit` 控制每组在结果页显示多少条，`--kw-candidates` 控制送去审计的候选上限。
@@ -130,6 +131,14 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 5. 「其它结果查看入口」表：全量原始表、结构化 JSON、分档、安全评测各在哪个文件
 
 汇报时先给结论再给细节，并把两条限制讲清楚：**首选档的 ClawHub 技能多数没有第三方安全分**；**ClawHub 站内评论正文拿不到**（公开 API 只有计数），口碑实际靠 GitHub 星标与 SkillsReview。
+
+## 第 5 步：打开结果页
+
+脚本带 `--open` 时会在写完 HTML 后自动用系统默认浏览器打开（macOS `open` / Windows `start` / Linux `xdg-open`）。
+
+- 命令跑完后**确认页面确实打开了**：日志里应有「已在浏览器打开 …」；若显示「打开失败」，说明系统没有默认浏览器关联，直接把文件路径告诉用户；
+- 跑在 MCode 桌面端时，除系统浏览器外还可用应用内浏览器打开同一个文件路径，方便用户边看边问；
+- 不要重复启动第二次跑；同一个结果页反复开是浪费。
 
 ## Windows (win32) 说明
 

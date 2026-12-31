@@ -64,10 +64,10 @@ cp -R nell-skill-recommend ~/.minimax/skills/
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html
+  --audit --md scan.md --json scan.json --html 推荐页.html --open
 ```
 
-产出：`keywords.md`（关键词清单 + 分析理由 + 各组命中数）、`scan.md`、`scan.json`、`推荐页.html`（**顶部有关键词切换器**，可切换到其它组的结果，并有「用这组关键词完整重搜」的命令与「重新生成关键词」说明）。
+产出：`keywords.md`（关键词清单 + 分析理由 + 各组命中数）、`scan.md`、`scan.json`、`推荐页.html`（**顶部有关键词切换器**，可切换到其它组的结果，并有「用这组关键词完整重搜」的命令与「重新生成关键词」说明）。加了 `--open` 会在写完后自动用系统默认浏览器打开结果页。
 
 ### 单关键词模式（旧写法，仍可用）
 

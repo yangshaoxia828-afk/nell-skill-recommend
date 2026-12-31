@@ -22,7 +22,7 @@
     {
       "id": 4,
       "prompt": "帮我找 upwork 接单相关的 skill，把关键词列出来，挑最合适的那个搜，结果页能换别的关键词再看",
-      "expected_output": "先写需求卡；生成 3–8 组关键词并写成 keywords.json（含 requirement / core / groups）；跑 --kw-file keywords.json --kw-doc keywords.md --audit --md --json --html；汇报关键词清单文档路径、被选中的组与分析理由；说明结果页顶部可切换关键词、每组带完整重搜命令、重新生成关键词需改文件后重跑",
+      "expected_output": "先写需求卡；生成 3–8 组关键词并写成 keywords.json（含 requirement / core / groups）；跑 --kw-file keywords.json --kw-doc keywords.md --audit --md --json --html --open；确认结果页已自动打开（日志有「已在浏览器打开」）；汇报关键词清单文档路径、被选中的组与分析理由；说明结果页顶部可切换关键词、每组带完整重搜命令、重新生成关键词需改文件后重跑",
       "files": []
     }
   ]

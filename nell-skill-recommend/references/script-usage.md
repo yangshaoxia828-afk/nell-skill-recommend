@@ -26,6 +26,7 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--kw-limit <n>` | 每组在结果页显示多少条命中（默认 12） |
 | `--kw-candidates <n>` | 送去审计的候选上限（默认 30，按安装量截取，控制 GitHub 限流风险） |
 | `--kw-plan` | 只做关键词分析并落清单文档，不搜索（试词、调口径用） |
+| `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
 
 ## 多关键词模式（`--kw-file`）
 
@@ -51,8 +52,10 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html
+  --audit --md scan.md --json scan.json --html 推荐页.html --open
 ```
+
+`--open` 失败（没关联默认浏览器）不影响主流程，日志会提示手动打开的路径。
 
 ## 产出文件（按关键词命名，例 `upwork`）
 

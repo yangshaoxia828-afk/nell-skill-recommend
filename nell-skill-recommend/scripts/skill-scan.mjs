@@ -27,7 +27,8 @@
 
 import { createRequire } from 'node:module';
 import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
 
 const require = createRequire(process.env.SKILL_SCAN_NODE_MODULES || '/opt/homebrew/lib/node_modules/');
 const CACHE_DIR = join(process.env.HOME, '.cache', 'skill-scan');
@@ -110,6 +111,25 @@ async function getText(url, { timeout = 30000 } = {}) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 跑完后用系统默认浏览器打开结果页（macOS open / Windows start / Linux xdg-open） */
+function openInBrowser(file) {
+  try {
+    const p = resolve(String(file));
+    if (!existsSync(p)) return false;
+    const plat = process.platform;
+    let cmd; let args;
+    if (plat === 'darwin') { cmd = 'open'; args = [p]; }
+    else if (plat === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', p]; }
+    else { cmd = 'xdg-open'; args = [p]; }
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => { /* 没装默认浏览器就算了，不影响主流程 */ });
+    child.unref();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
 
 function cachePath(key) {
   mkdirSync(CACHE_DIR, { recursive: true });
@@ -1683,6 +1703,9 @@ async function main() {
     } else {
       writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0]));
       console.error(`HTML 已写入 ${HTML_OUT}`);
+      if (FLAGS.has('--open')) {
+        console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
+      }
     }
   }
 }
@@ -1877,6 +1900,9 @@ async function mainKw() {
         groups: groupViews, cmd: docCmd,
       }));
       console.error(`HTML 已写入 ${HTML_OUT}`);
+      if (FLAGS.has('--open')) {
+        console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
+      }
     }
   }
 }
