@@ -44,16 +44,111 @@ cp -R nell-skill-recommend ~/.minimax/skills/
 
 不需要 `npm install`，也不要为了跑这个流程安装任何软件。
 
-## 用法
+## 快速上手
+
+三条命令跑通第一次：
+
+```bash
+# 1. 装到技能目录（全局，所有项目可用；项目级就换成 <项目>/.minimax/skills/）
+cp -R nell-skill-recommend ~/.minimax/skills/
+
+# 2. 跑一次（关键词可以给多个，用空格分隔）
+cd ~/.minimax/skills/nell-skill-recommend
+bash scripts/run.sh upwork --audit --no-browser --md scan-upwork.md
+
+# 3. 看结果（文件生成在当前目录）
+open scan-upwork.md
+```
+
+产出文件：
+
+| 文件 | 内容 |
+|---|---|
+| `scan-<kw>.md` | 全量：各源表格 + 推荐分档 + 安全评测 + 综合推荐 |
+| `scan-<kw>.json` | 同上结构化：`sources / browser / curated / audit / reputation` |
+| `<kw>-综合推荐.html` | 可视化网页（TOP10 卡片 + 排名表 + 待补清单 + 评分口径） |
+
+### 在 MCode 里直接用
+
+装好后不用手敲命令，把需求说出来就行：
+
+| 你说 | 它会做什么 |
+|---|---|
+| 帮我找 upwork 接单相关的 skill | 补问角色/阶段 → 生成关键词组合 → 跑脚本 → 给 TOP10 |
+| 这些 skill 哪个值得装 | 跑分档 + 安全评分，输出排序和逐条理由 |
+| 按安全分排个 TOP10 | 只看安全维度排序 |
+| 重新跑一次 skill 推荐 | 带缓存重跑并对比变化 |
+
+完整四步流程见 `SKILL.md` 与 `references/flow.md`。
+
+## 命令用法
+
+```bash
+bash scripts/run.sh <关键词...> [选项]
+# 等价于
+node scripts/skill-scan.mjs <关键词...> [选项]
+```
+
+### 常用示例
+
+**1）最常用：完整跑一遍并落盘**
 
 ```bash
 bash scripts/run.sh upwork "upwork proposal" freelance --audit \
   --md scan-upwork.md --json scan-upwork.json --html upwork-综合推荐.html
 ```
 
-常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）。
+**2）只想快速看推荐清单**（跳过浏览器层，快约 15 秒）
 
-产出：`scan-<kw>.md`（全量）、`scan-<kw>.json`（结构化）、`<kw>-综合推荐.html`（可视化网页）。
+```bash
+bash scripts/run.sh upwork --audit --no-browser --curate --md scan-upwork.md
+```
+
+**3）换一个领域**（关键词决定了召回面，建议 3–8 组）
+
+```bash
+bash scripts/run.sh "resume" "cv writer" "job application" --audit --no-browser
+```
+
+> 不写关键词时默认搜 `upwork`。
+
+### 选项
+
+| 选项 | 作用 |
+|---|---|
+| `--audit` | **必加**。跑 skills.sh 五家安全审计 + 口碑评分 + TOP10；不加就没有分档和分数 |
+| `--curate` | 只打印推荐分档，不打印各源原始表 |
+| `--no-browser` | 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据） |
+| `--linkly-refresh` | 强制重拉 Linkly 全部 CSV（默认优先读本地缓存，不吃 GitHub 限流额度） |
+| `--md <file>` | 写入 Markdown 全量结果 |
+| `--json <file>` | 写入结构化 JSON |
+| `--html <file>` | 写入可视化网页（需同时加 `--audit`，否则只提示） |
+
+### 输出长什么样
+
+`scan-upwork.md` 里的 TOP10 段落长这样：
+
+```markdown
+### TOP10 推荐
+
+**1. upwork-profile-optimizer** — 综合 82（安全 97 · 口碑 60）
+- 功能：审计并改进 Upwork 自由职业者档案（标题、简介、作品集、技能、数据），给出评分与修改建议。
+- 安全：Snyk：LOW · Risk: LOW · No issues；Gen / Socket：SAFE（无风险项）
+- 口碑：GitHub 158★ / 16 fork / 1 open issue（2026-12-15 最后 push）
+- 来源：补强 · https://skills.sh/abullaisi/upwork-skills/upwork-profile-optimizer
+- GitHub：https://github.com/abullaisi/upwork-skills
+```
+
+每条都带功能说明、安全判定理由、口碑信号和可点击的来源链接；没有第三方安全分的技能会标「待补安全评分」，不进排名。
+
+### 跑不动的时候
+
+| 现象 | 原因与做法 |
+|---|---|
+| 报找不到 playwright | 脚本需要全局 playwright；把全局 node_modules 路径写进 `SKILL_SCAN_NODE_MODULES` 环境变量（Windows 见 SKILL.md 的「Windows (win32) 说明」） |
+| GitHub API 限流 | 脚本优先读缓存；可加 `--no-browser` 或设置 `GITHUB_TOKEN`（提到 5000 次/小时），不要绕过限流 |
+| 命令超过 60 秒 | 正常，会自动转后台，等完成通知即可，不要重复启动 |
+| 第一次特别慢 | 首次要建缓存（`~/.cache/skill-scan/`），之后会快很多 |
 
 ## 评分口径
 
