@@ -30,6 +30,8 @@
 
 ## 第二轮登记的 8 个（来自手写清单 skill-数据源.md）
 
+> 其中 **OpenClaw Directory 已退出**：实测 `/skills` 404，站点其实是指南/博客站，已用 `--sources-drop` 从 registry 与候选清单移除。
+
 | 源 | 类别 | 未接入原因 | 简单接入方案 | 难度 | 方案已实测 |
 |---|---|---|---|---|---|
 | MCP Skills | 第三方打分 | 登记时只探了首页，没翻 llms.txt 与公开数据集 | `GET /data/latest.json`（3,484 行静态数据集）+ `GET /api/gate/<owner>/<repo>`（单仓门禁判定） | 简单 | ✅ |
@@ -37,7 +39,6 @@
 | SkillHub CN | 热门榜单 | 中文站，CLI 需注册不装；未确认公开接口 | 先翻 llms.txt 确认有无公开搜索接口 / 静态数据集 | 中等 | ✅（llms.txt 200） |
 | MrTechKing | 热门榜单 / 第三方打分 | llms.txt 全是博客，没有 skill 搜索接口 | 只能解析榜单页 HTML | 难 | ✅（确认无接口） |
 | thereisanagentforthis | 第三方打分 | 主体是 agent/API 目录，聚合页是 HTML | 只能解析 /agent/clawhub 的情感倾向页，弱口碑信号 | 难 | ✅（确认只有 HTML） |
-| OpenClaw Directory | 热门榜单 | /skills 实测 404，站点其实是指南/博客 | 建议从清单移除（非 skill 源） | 难 | ✅（确认无 skills 页） |
 | SkillEmall | 第三方打分 | 访问不稳：探活 fetch aborted，复测一次 200 后又超时 | 先确认可达与有无公开 API | 阻塞 | ✅（确认不稳） |
 | Skill Registry | 热门榜单 | 两次请求都 http=000 连不上，站点自述稳定性差 | 先确认域名是否还活着 | 阻塞 | ✅（确认连不上） |
 
@@ -63,7 +64,6 @@
 
 - **MrTechKing**：llms.txt 里全是博客与工具测评，没有 skill 搜索接口；跟 skills.sh / Linkly 的安装量口径高度重叠，建议排最后。
 - **thereisanagentforthis**：不是 skill 打分站，是 agent/API 目录；`/agent/clawhub` 把 X 上的讨论做情感倾向汇总，只能当弱口碑信号，且对「没人讨论过的 skill」没有覆盖。
-- **OpenClaw Directory**：`/skills` 实测 404，站点实际是 OpenClaw 指南/博客（`/guides`、`/blog`），建议从清单里移除或标「非 skill 源」。
 - **SkillEmall**：访问不稳（一次 200、一次超时）。它主打 Process rating 十项参数 + Safety/Quality 拆分，如果接口能稳定拿到，价值很高，值得等它稳定。
 - **Skill Registry**：两次都连不上（http=000），先确认域名是否还活着。
 

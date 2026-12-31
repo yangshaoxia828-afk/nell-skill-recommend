@@ -21,7 +21,7 @@
 
 | 站点 | 地址 | 状态 |
 |------|------|------|
-| OpenClaw Directory | https://www.openclawdirectory.dev/skills | 🟡 已发现未接（实测 404，站点其实是指南/博客，不是 skill 目录） |
+| OpenClaw Directory | https://www.openclawdirectory.dev/skills | ⛔ 已退出（实测 404，站点是指南/博客不是 skill 目录，已 `--sources-drop` 移除） |
 | LobeHub 市场 | https://lobehub.com/ | ✅ 已接入（浏览器层） |
 | ClawHub | https://clawhub.ai/ | ✅ 已接入（搜索 API） |
 | SkillHub CN | https://skillhub.cn/ | 🟡 已发现未接（中文站，CLI 需注册不装） |
@@ -79,4 +79,5 @@
 | ✅ 已接入 | 脚本里有适配器函数，检索时真的在用 |
 | 🟡 已发现未接 | 登记在 registry，页面「为什么还没接」里写了原因与方案 |
 | ⬜ 未登记 | 还没进 registry，跑一次数据源发现就会登记 |
+| ⛔ 已退出 | 实测不是 skill 源或长期不可达，已用 `--sources-drop` 移除 |
 | ➖ 同源 | 与已接入的源是同一份数据，不必重复接 |

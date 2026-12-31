@@ -688,6 +688,24 @@ function deriveAuto({ probes = [], auto = [] }) {
   return { ease, reason, approach, evidence };
 }
 
+/** 清单文档里的候选表（登记与查看共用，来源都是 registry 里的条目） */
+function registryDocRows(rows) {
+  const L = [];
+  L.push('| 源 | 生命周期 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 | 自动判定 | 探测证据 |');
+  L.push('|----|----------|------|------|------|------|------------|------------|------|---------|---------|');
+  for (const r of rows) {
+    const n = UNCONNECTED_NOTES[r.name] || UNCONNECTED_NOTES[r.name.toLowerCase()] || {};
+    const a = r.autoNote || {};
+    const life = lifecycleOf(r);
+    const reason = n.reason || a.reason || '';
+    const approach = n.approach || a.approach || '';
+    const ease = (n.verified ? n.ease : (a.ease || n.ease)) || '';
+    const eps = (r.probes || []).map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—';
+    L.push(`| ${r.name} | ${life.state}${life.hint ? `（${life.hint}）` : ''} | ${r.category || ''} | 已发现未接 | ${eps} | ${(r.note || '').replace(/\|/g, '/')} | ${(reason || '').replace(/\|/g, '/')} | ${(approach || '').replace(/\|/g, '/')} | ${ease} | ${a.ease || '—'} | ${(a.evidence || []).join(' · ').replace(/\|/g, '/')} |`);
+  }
+  return L;
+}
+
 /** 生命周期：连续失败 2 轮 → 疑似失效；3 轮 → 建议移除；时好时坏 → 不稳定 */
 function lifecycleOf(d) {
   const streak = d.failStreak || 0;
@@ -835,17 +853,7 @@ async function registerSources(file, docPath, kw) {
     L.push('|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     L.push('\n## 本次登记的候选');
-    L.push('\n| 源 | 生命周期 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 | 自动判定 | 探测证据 |');
-    L.push('|----|----------|------|------|------|------|------------|------------|------|---------|---------|');
-    for (const r of results) {
-      const n = UNCONNECTED_NOTES[r.name] || UNCONNECTED_NOTES[r.name.toLowerCase()] || {};
-      const a = r.autoNote || {};
-      const life = lifecycleOf(r);
-      const reason = n.reason || a.reason || '';
-      const approach = n.approach || a.approach || '';
-      const ease = (n.verified ? n.ease : (a.ease || n.ease)) || '';
-      L.push(`| ${r.name} | ${life.state}${life.hint ? `（${life.hint}）` : ''} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(reason || '').replace(/\|/g, '/')} | ${(approach || '').replace(/\|/g, '/')} | ${ease} | ${a.ease || '—'} | ${(a.evidence || []).join(' · ').replace(/\|/g, '/')} |`);
-    }
+    L.push(...registryDocRows(results));
     L.push('\n> 生命周期由探活历史自动维护：连续 2 轮失败 → 疑似失效；3 轮 → 建议移除；时好时坏 → 不稳定。');
     L.push('> 移除用 `node scripts/skill-scan.mjs --sources-drop "<源名>"`（同时删 registry 与候选清单）；只看建议用 `--sources-prune`。');
     L.push(`\n新站（此前未登记）**${fresh.length}** 个：${fresh.map((f) => f.name).join('、') || '无'}`);
@@ -886,12 +894,10 @@ function showSources(docPath) {
     L.push('| 源 | 类别 | 取数方式 |\n|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     if (reg.discovered.length) {
-      const info = sourcesInfo();
       L.push('\n## 登记过的候选\n');
-      L.push('| 源 | 类别 | 状态 | 发现于 | 未接入原因 | 简单接入方案 | 难度 |\n|----|------|------|--------|------------|------------|------|');
-      for (const d of info.discovered) {
-        L.push(`| ${d.name} | ${d.category} | ${d.status} | ${d.at || reg.lastDiscovery} | ${(d.reason || '').replace(/\|/g, '/')} | ${(d.approach || '').replace(/\|/g, '/')} | ${d.ease || ''} |`);
-      }
+      L.push(...registryDocRows(reg.discovered));
+      L.push('\n> 生命周期由探活历史自动维护：连续 2 轮失败 → 疑似失效；3 轮 → 建议移除；时好时坏 → 不稳定。');
+      L.push('> 移除用 `node scripts/skill-scan.mjs --sources-drop "<源名>"`（同时删 registry 与候选清单）；只看建议用 `--sources-prune`。');
     }
     writeFileSync(docPath, L.join('\n'));
     console.error(`\n数据源清单已写入 ${docPath}`);

@@ -190,19 +190,6 @@
       ]
     },
     {
-      "name": "OpenClaw Directory",
-      "url": "https://www.openclawdirectory.dev/skills",
-      "category": "热门榜单",
-      "note": "OpenClaw 目录。实测待探活",
-      "endpoints": [
-        {
-          "url": "https://www.openclawdirectory.dev/skills",
-          "method": "GET",
-          "kind": "html"
-        }
-      ]
-    },
-    {
       "name": "SkillHub CN",
       "url": "https://skillhub.cn/",
       "category": "热门榜单",

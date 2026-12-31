@@ -51,11 +51,13 @@
 
 | 类别 | 已收录 |
 |---|---|
-| 热门榜单 | skills.sh、ClawHub 搜索、KillerSkills、Linkly 跨源 CSV、LobeHub、TopRank、Skill Leaderboard、claudeskills.club、suedeai.directory、skill-signal.org、skillselion.com、AgentGid、MrTechKing、Skill Registry、OpenClaw Directory、SkillHub CN |
+| 热门榜单 | skills.sh、ClawHub 搜索、KillerSkills、Linkly 跨源 CSV、LobeHub、TopRank、Skill Leaderboard、claudeskills.club、suedeai.directory、skill-signal.org、skillselion.com、AgentGid、MrTechKing、Skill Registry、SkillHub CN |
 | 人工评价 | GitHub ★/fork、ClawHub 站内评论计数、SkillsReview、skillmd.com、agentskills.cv、skillpi.com、skillbay.sh、thereisanagentforthis |
 | 第三方打分 | skills.sh 五家审计（Gen/Socket/Snyk/Runlayer/ZeroLeaks）、KillerSkills Verified、skillmd.com AI 审计、oathe.ai、ModelsAtlas、skillsafe.ai、verified-skill.com、tessl.ai、SkillEmall、MCP Skills |
 
-完整清单见 `references/source-candidates.json`（19 个候选，带端点与探活备注）与 `references/registry-snapshot.md`（当前登记状态）。
+完整清单见 `references/source-candidates.json`（候选，带端点与探活备注）与 `references/registry-snapshot.md`（当前登记状态）。
+
+**已排除（实测不是 skill 源，别再捡回来）**：OpenClaw Directory（`/skills` 404，站点是指南/博客）。已被 `--sources-drop` 移除。
 
 ## 候选文件格式（`references/source-candidates.json`）
 
