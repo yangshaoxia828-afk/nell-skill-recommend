@@ -1,0 +1,87 @@
+# Nell skill 推荐（nell-skill-recommend）
+
+一个把「我想找 XXX 相关的 skill」变成 **TOP10 推荐 + 全量结果入口** 的技能包：需求分析（必要时补问）→ 关键词组合 → 跑 `skill-scan.mjs` → 综合安全分与口碑分给出 TOP10。
+
+## 目录结构
+
+```
+skill-recommend/                       ← 本仓库（GitHub 仓库根）
+├── README.md                          本文件（人类文档，不进 skill 包）
+├── .gitignore
+├── nell-skill-recommend.skill         可分发 zip 包
+└── nell-skill-recommend/              ← skill 包本体（官方 lint 针对这一层）
+    ├── SKILL.md                       技能主文件（frontmatter + 四步流程）
+    ├── .gitignore
+    ├── references/
+    │   ├── flow.md                    完整四步流程与产出物清单
+    │   ├── scoring.md                 打分口径、硬规则、解读注意事项
+    │   └── script-usage.md            命令、选项、产出文件、缓存与限流
+    ├── scripts/
+    │   ├── skill-scan.mjs             多源搜索 + 分档 + 五家审计 + 口碑 + TOP10 + HTML
+    │   └── run.sh                     定位并执行脚本的包装
+    └── evals/
+        └── evals.json                 3 个触发用例（未跑过）
+```
+
+## 安装
+
+把 `nell-skill-recommend/` 整个目录复制到技能目录即可（只复制这一层，不要带仓库根的 README）：
+
+```bash
+# 项目级（仅当前项目可用）
+cp -R nell-skill-recommend <项目>/.minimax/skills/
+
+# 全局（所有项目可用）
+cp -R nell-skill-recommend ~/.minimax/skills/
+```
+
+## 依赖
+
+- Node 18+（脚本用内置 `fetch`）
+- 全局安装的 playwright（脚本通过 `createRequire` 引用，默认路径 `/opt/homebrew/lib/node_modules/`，可用环境变量 `SKILL_SCAN_NODE_MODULES` 覆盖；Windows 路径见 SKILL.md 的「Windows (win32) 说明」）
+- 可选：`GITHUB_TOKEN`（把 GitHub API 配额从 60 次/小时提到 5000 次/小时）
+
+不需要 `npm install`，也不要为了跑这个流程安装任何软件。
+
+## 用法
+
+```bash
+bash scripts/run.sh upwork "upwork proposal" freelance --audit \
+  --md scan-upwork.md --json scan-upwork.json --html upwork-综合推荐.html
+```
+
+常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）。
+
+产出：`scan-<kw>.md`（全量）、`scan-<kw>.json`（结构化）、`<kw>-综合推荐.html`（可视化网页）。
+
+## 评分口径
+
+安全分 = 100 起，按五家审计（Gen / Socket / Snyk / Runlayer / ZeroLeaks）最差等级扣分（critical −45 / high −30 / medium −12 / low −3）；口碑分 = GitHub 星标 + fork + ClawHub 星标与评论 + SkillsReview 评价数；综合分 = 安全分 × 0.6 + 口碑分 × 0.4。详见 `nell-skill-recommend/references/scoring.md`。
+
+## 已知限制
+
+- ClawHub 站内评论正文拿不到（公开 API 只有计数），口碑主要靠 GitHub 与 SkillsReview；
+- 没有第三方安全分的技能标「需自检」，不参与排名，也不下载源码补分；
+- 首次运行会建缓存（`~/.cache/skill-scan/`），之后更快；GitHub 未认证 60 次/小时，缓存可缓解。
+
+## 命名说明
+
+技能包目录名与 frontmatter `name` 都用 `nell-skill-recommend`（小写 kebab-case）。`Nell` 这个品牌不体现在技能标识符里，而是写在 `description`、正文标题和本文件中。
+
+原因：官方校验器 `skill-creator/scripts/lint-skill.js` 有三条硬规则，目录名和 `name` 必须同时满足：
+
+1. `name` 必须匹配 `^[a-z][a-z0-9-]*$`（小写 kebab-case，以字母开头）；
+2. `name` 必须**等于所在目录名**；
+3. skill 目录内**不允许出现 `README.md`**（skill 面向 LLM，人类文档放仓库根）。
+
+所以本仓库采用两层结构：`README.md` 在仓库根，skill 包在 `nell-skill-recommend/` 子目录。`Nell-` 大写前缀在本机运行时也能正常加载（技能列表里带大写名照样能用），但过不了官方 lint 与官方打包器，也不符合要求小写命名的市场，故统一改为小写。
+
+校验命令：
+
+```bash
+node ~/.minimax/.builtin-skills/skill-creator/scripts/lint-skill.js nell-skill-recommend
+```
+
+## 许可
+
+尚未指定，推送前请自行添加 `LICENSE`。
