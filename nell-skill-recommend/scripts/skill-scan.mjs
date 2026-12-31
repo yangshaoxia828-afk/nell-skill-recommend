@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -61,6 +61,7 @@ let CONCLUSION_FILE = null;
 let DICT_FILE = null;
 let OUT_DIR = null;
 let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避免整份 md 灌进模型上下文）
+let KW_PICK = '';              // --kw-pick <组id或关键词>：手动指定选中组，覆盖评分自动选优
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -81,6 +82,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--dict-file') DICT_FILE = v;
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--stdout') STDOUT_MODE = (v === 'full' || v === 'quiet') ? v : 'summary';
+    else if (a === '--kw-pick') KW_PICK = v || '';
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -2799,8 +2801,9 @@ function loadKwFile(file) {
 /**
  * 分析每组关键词：命中需求核心词、词数宽窄、泛化词惩罚、组间重叠惩罚。
  * 模型给的先验分（可选 score 字段）占 30% 权重。
+ * pick：手动指定选中组（按 id 或 label 匹配，忽略大小写）——用户/模型判断某组更贴需求时用。
  */
-function analyseKeywords(kw) {
+function analyseKeywords(kw, pick = '') {
   const reqText = String(kw.requirement || '').toLowerCase();
   const groups = kw.groups.map((g, i) => {
     const tokens = [...new Set([...kwTokens(g.label), ...g.terms.flatMap(kwTokens)])];
@@ -2869,8 +2872,8 @@ function analyseKeywords(kw) {
   }
 
   for (const g of groups) {
-    if (g.prior !== null) {
-      const p = Math.max(0, Math.min(100, g.prior));
+    if (g.prior !== null && g.prior !== undefined && Number.isFinite(Number(g.prior))) {
+      const p = Math.max(0, Math.min(100, Number(g.prior)));
       g.finalScore = Math.round(g.staticScore * 0.7 + p * 0.3);
       g.reasons.push(`模型先验分 ${p}（占 30% 权重）`);
     } else {
@@ -2878,7 +2881,21 @@ function analyseKeywords(kw) {
     }
   }
 
-  const ranked = [...groups].sort((a, b) => (b.finalScore - a.finalScore) || (a.order - b.order));
+  let ranked = [...groups].sort((a, b) => (b.finalScore - a.finalScore) || (a.order - b.order));
+
+  /* 手动指定：--kw-pick <组id或关键词>。评分只是参考，用户/模型的判断优先。 */
+  if (pick) {
+    const want = String(pick).trim().toLowerCase();
+    const hit = ranked.find((g) => g.id.toLowerCase() === want || g.label.toLowerCase() === want)
+      || ranked.find((g) => g.label.toLowerCase().includes(want));
+    if (hit) {
+      hit.reasons.push(`手动指定（--kw-pick ${pick}），覆盖评分自动选优`);
+      ranked = [hit, ...ranked.filter((g) => g !== hit)];
+    } else {
+      console.error(`⚠️ --kw-pick "${pick}" 没匹配到任何关键词组，继续用评分自动选优`);
+    }
+  }
+
   const best = ranked[0];
   return { groups, ranked, best };
 }
@@ -3377,7 +3394,7 @@ async function mainKw() {
   if (kw.groups.length > KW_MAX_GROUPS) {
     console.error(`⚠️ 关键词 ${kw.groups.length} 组，超过 ${KW_MAX_GROUPS} 组，只取前 ${KW_MAX_GROUPS} 组`);
   }
-  const analysis = analyseKeywords({ ...kw, groups: capped });
+  const analysis = analyseKeywords({ ...kw, groups: capped }, KW_PICK);
   const best = analysis.best;
   for (const g of analysis.ranked) {
     g.coreHitText = g.tokens.filter((t) => kw.core.some((c) => c === t || (c.includes(t) && t.length >= 3))).join('、');
@@ -3389,6 +3406,7 @@ async function mainKw() {
   const docPath = KW_DOC || KW_FILE.replace(/\.json$/i, '') + '.md';
   try { mkdirSync(dirname(docPath), { recursive: true }); } catch (e) { /* 目录已存在 */ }
   const cmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
+    + `${KW_PICK ? ` --kw-pick "${KW_PICK}"` : ''}`
     + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`;
   writeFileSync(docPath, renderKeywordDoc(kw, analysis, { cmd }));
   console.error(`  关键词清单已写入 ${docPath}`);
