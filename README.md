@@ -17,7 +17,14 @@ skill-recommend/                       ← 本仓库（GitHub 仓库根）
     ├── references/
     │   ├── flow.md                    完整四步流程与产出物清单
     │   ├── scoring.md                 打分口径、硬规则、解读注意事项
-    │   └── script-usage.md            命令、选项、产出文件、缓存与限流
+    │   ├── script-usage.md            命令、选项、产出文件、缓存与限流、自动探测与退出机制
+    │   ├── discovery-prompts.md       数据源发现的三类搜索提示词
+    │   ├── data-sources.md            数据源全景（站点清单 + 当前接入状态）
+    │   ├── skill-数据源.md             原始手写版数据源笔记（内容一字未改）
+    │   ├── source-candidates.json     累积候选清单（19 个站 + 端点）
+    │   ├── registry-snapshot.md       登记快照（脚本生成，每次发现刷新）
+    │   ├── unconnected-sources.md     已发现未接源的原因与接入方案
+    │   └── security-audit.md          零安装的单 skill 安全评测流程
     ├── scripts/
     │   ├── skill-scan.mjs             多源搜索 + 关键词分析 + 分档 + 五家审计 + 口碑 + TOP10 + HTML
     │   └── run.sh                     定位并执行脚本的包装
@@ -103,7 +110,7 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 ```bash
 # ① 读 references/discovery-prompts.md 里的三类提示词 → web_search → 写 sources-candidates.json
 # ② 登记 + 探活
-node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data-sources.md
+node scripts/skill-scan.mjs --sources references/source-candidates.json --sources-doc references/registry-snapshot.md
 # ③ 只看状态
 node scripts/skill-scan.mjs --sources-check
 ```

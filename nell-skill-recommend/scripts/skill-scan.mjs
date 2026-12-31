@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -56,6 +56,7 @@ let RENDER_FROM = null;
 let FRESH_DAYS = 7;
 let SOURCES_FILE = null;
 let SOURCES_DOC = null;
+let SOURCES_DROP = null;
 let OUT_DIR = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -72,6 +73,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--fresh-days') FRESH_DAYS = Number.isFinite(Number(v)) ? Math.max(1, Number(v)) : 7;
     else if (a === '--sources') SOURCES_FILE = v;
     else if (a === '--sources-doc') SOURCES_DOC = v;
+    else if (a === '--sources-drop') SOURCES_DROP = v;
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -455,6 +457,7 @@ function sourcesInfo() {
       approach: pick('approach', approach || ''),
       ease: pick('ease', ease || ''),
       verified: manualVerified,
+      lifecycle: lifecycleOf(d),
       autoEase: a.ease || '',
       autoReason: a.reason || '',
       autoApproach: a.approach || '',
@@ -685,6 +688,77 @@ function deriveAuto({ probes = [], auto = [] }) {
   return { ease, reason, approach, evidence };
 }
 
+/** 生命周期：连续失败 2 轮 → 疑似失效；3 轮 → 建议移除；时好时坏 → 不稳定 */
+function lifecycleOf(d) {
+  const streak = d.failStreak || 0;
+  if (streak >= 3) return { state: '建议移除', cls: 'warn', hint: `连续 ${streak} 轮探活失败` };
+  if (streak >= 2) return { state: '疑似失效', cls: 'warn', hint: `连续 ${streak} 轮探活失败` };
+  if (d.flapping) return { state: '不稳定', cls: 'warn', hint: '时好时坏，最近几轮结果不一致' };
+  return { state: '正常', cls: 'good', hint: '' };
+}
+
+/** 退出机制：把一个源从 registry 与候选清单里一起删掉（否则下一轮又被登记回来） */
+function dropSource(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) { console.error('--sources-drop 需要一个源名'); process.exit(1); }
+  const reg = readRegistry();
+  const before = reg.discovered.length;
+  const hit = reg.discovered.filter((d) => String(d.name || '').toLowerCase() === key);
+  reg.discovered = reg.discovered.filter((d) => String(d.name || '').toLowerCase() !== key);
+  reg.registered = (reg.registered || []).filter((d) => String(d.name || '').toLowerCase() !== key);
+  const removed = before - reg.discovered.length;
+
+  // 候选清单同步删除：包内 references/source-candidates.json 与工作目录下的 sources-candidates.json
+  const candidatesFiles = [
+    join(dirname(new URL(import.meta.url).pathname), '..', 'references', 'source-candidates.json'),
+    join(process.cwd(), 'sources-candidates.json'),
+    join(process.cwd(), 'references', 'source-candidates.json'),
+  ];
+  const touched = [];
+  for (const f of candidatesFiles) {
+    try {
+      if (!existsSync(f)) continue;
+      const data = JSON.parse(readFileSync(f, 'utf8'));
+      const list = data.candidates || [];
+      const keep = list.filter((c) => String(c.name || '').toLowerCase() !== key);
+      if (keep.length !== list.length) {
+        data.candidates = keep;
+        writeFileSync(f, JSON.stringify(data, null, 2));
+        touched.push(f);
+      }
+    } catch { /* 读不了就跳过 */ }
+  }
+  try { mkdirSync(CACHE_DIR, { recursive: true }); writeFileSync(registryPath(), JSON.stringify(reg, null, 2)); } catch (e) { /* ignore */ }
+  console.log(`\n已移除「${name}」：registry 删掉 ${removed} 条`);
+  if (hit.length && hit[0].autoNote) console.log(`  移除前的判定：${hit[0].autoNote.ease || '—'}　${(hit[0].autoNote.evidence || []).join(' · ')}`);
+  if (touched.length) for (const f of touched) console.log(`  候选清单已同步删除：${f}`);
+  if (!removed && !touched.length) console.log('  没找到同名条目（可能本来就没登记）');
+  console.log('  下次跑 --sources 不会再把它登记回来。');
+}
+
+/** 退出机制：列出连续多轮探活失败的源（只报告，不自动删） */
+function pruneSources() {
+  const reg = readRegistry();
+  const rows = (reg.discovered || []).map((d) => ({
+    name: d.name,
+    streak: d.failStreak || 0,
+    ease: (d.autoNote && d.autoNote.ease) || '',
+    evidence: ((d.autoNote && d.autoNote.evidence) || []).join(' · '),
+    last: (d.probeHistory || []).slice(-1)[0] || null,
+  })).filter((r) => r.streak > 0).sort((a, b) => b.streak - a.streak);
+
+  console.log('\n## 建议移除的源（连续探活失败）\n');
+  if (!rows.length) { console.log('没有连续失败的源。'); return; }
+  console.log('| 源 | 连续失败 | 难度 | 证据 | 建议 |');
+  console.log('|----|----------|------|------|------|');
+  for (const r of rows) {
+    const advice = r.streak >= 3 ? '建议移除（--sources-drop）' : '再观察一轮';
+    console.log(`| ${r.name} | ${r.streak} 轮 | ${r.ease || '—'} | ${r.evidence || '—'} | ${advice} |`);
+  }
+  console.log('\n> 规则：连续 2 轮探活失败 → 标「疑似失效」；连续 3 轮 → 建议移除。');
+  console.log('> 移除是显式动作：`node scripts/skill-scan.mjs --sources-drop "<源名>"`，会同时删掉 registry 与候选清单里的条目。');
+}
+
 /** 登记候选源：探活后写进 registry */
 async function registerSources(file, docPath, kw) {
   let data;
@@ -736,7 +810,14 @@ async function registerSources(file, docPath, kw) {
   const merged = [];
   for (const r of results) {
     const i = reg.discovered.findIndex((d) => d.name.toLowerCase() === r.name.toLowerCase());
-    const entry = { ...r, status: '已发现未接', at: reg.lastDiscovery };
+    const prev = i >= 0 ? reg.discovered[i] : null;
+    // 这一轮算不算「取到了东西」：登记端点可达，或自动探到可用接口
+    const ok = !!(r.probes.some((p) => p.ok) || r.autoNote.ease === '简单');
+    const hist = [...((prev && prev.probeHistory) || []), { at: reg.lastDiscovery, ok, ease: r.autoNote.ease }].slice(-5);
+    let streak = 0;
+    for (let k = hist.length - 1; k >= 0; k--) { if (!hist[k].ok) streak++; else break; }
+    const flapping = hist.some((h) => h.ok) && hist.some((h) => !h.ok);
+    const entry = { ...r, status: '已发现未接', at: reg.lastDiscovery, probeHistory: hist, failStreak: streak, flapping };
     if (i >= 0) reg.discovered[i] = { ...reg.discovered[i], ...entry };
     else merged.push(entry);
   }
@@ -754,16 +835,19 @@ async function registerSources(file, docPath, kw) {
     L.push('|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     L.push('\n## 本次登记的候选');
-    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 | 自动判定 | 探测证据 |');
-    L.push('|----|------|------|------|------|------------|------------|------|---------|---------|');
+    L.push('\n| 源 | 生命周期 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 | 自动判定 | 探测证据 |');
+    L.push('|----|----------|------|------|------|------|------------|------------|------|---------|---------|');
     for (const r of results) {
       const n = UNCONNECTED_NOTES[r.name] || UNCONNECTED_NOTES[r.name.toLowerCase()] || {};
       const a = r.autoNote || {};
+      const life = lifecycleOf(r);
       const reason = n.reason || a.reason || '';
       const approach = n.approach || a.approach || '';
       const ease = (n.verified ? n.ease : (a.ease || n.ease)) || '';
-      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(reason || '').replace(/\|/g, '/')} | ${(approach || '').replace(/\|/g, '/')} | ${ease} | ${a.ease || '—'} | ${(a.evidence || []).join(' · ').replace(/\|/g, '/')} |`);
+      L.push(`| ${r.name} | ${life.state}${life.hint ? `（${life.hint}）` : ''} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(reason || '').replace(/\|/g, '/')} | ${(approach || '').replace(/\|/g, '/')} | ${ease} | ${a.ease || '—'} | ${(a.evidence || []).join(' · ').replace(/\|/g, '/')} |`);
     }
+    L.push('\n> 生命周期由探活历史自动维护：连续 2 轮失败 → 疑似失效；3 轮 → 建议移除；时好时坏 → 不稳定。');
+    L.push('> 移除用 `node scripts/skill-scan.mjs --sources-drop "<源名>"`（同时删 registry 与候选清单）；只看建议用 `--sources-prune`。');
     L.push(`\n新站（此前未登记）**${fresh.length}** 个：${fresh.map((f) => f.name).join('、') || '无'}`);
     writeFileSync(docPath, L.join('\n'));
     console.error(`\n数据源清单已写入 ${docPath}`);
@@ -784,7 +868,17 @@ function showSources(docPath) {
   for (const b of BUILTIN_SOURCES) console.log(`  · ${b.name}　[${b.category}]　${b.kind}`);
   if (reg.discovered.length) {
     console.log(`\n登记过的候选（${reg.discovered.length} 个）：`);
-    for (const d of reg.discovered) console.log(`  · ${d.name}　[${d.category}]　${d.status}`);
+    for (const d of reg.discovered) {
+      const life = lifecycleOf(d);
+      const flag = life.state === '正常' ? '' : `　⚠️ ${life.state}（${life.hint}）`;
+      console.log(`  · ${d.name}　[${d.category}]　${d.status}${flag}`);
+    }
+    const suspects = reg.discovered.filter((d) => lifecycleOf(d).state !== '正常');
+    if (suspects.length) {
+      console.log(`\n其中 ${suspects.length} 个需要处理：`);
+      for (const d of suspects) console.log(`  · ${d.name}　${lifecycleOf(d).state} —— ${lifecycleOf(d).hint}`);
+      console.log('  建议移除：node scripts/skill-scan.mjs --sources-drop "<源名>"');
+    }
   }
   if (docPath) {
     const L = [`# 数据源清单\n`, `上次发现：${reg.lastDiscovery || '从未'}${days !== null ? `（距今 ${days} 天）` : ''}\n`];
@@ -2179,7 +2273,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
         <thead><tr><th>源</th><th>未接入原因</th><th>简单接入方案</th><th>难度</th><th>自动探测</th></tr></thead>
         <tbody>
         ${srcInfo.discovered.map((d) => `<tr>
-          <td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}</td>
+          <td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}${d.lifecycle && d.lifecycle.state !== '正常' ? `<br><span class="tag ${d.lifecycle.cls}">${htmlEsc(d.lifecycle.state)}${d.lifecycle.hint ? ` · ${htmlEsc(d.lifecycle.hint)}` : ''}</span>` : ''}</td>
           <td class="small">${htmlEsc(d.reason || '')}</td>
           <td class="small">${htmlEsc(d.approach || '—')}</td>
           <td><span class="tag ${d.ease === '简单' ? 'good' : (d.ease === '阻塞' ? 'warn' : '')}">${htmlEsc(d.ease || '—')}</span></td>
@@ -2189,7 +2283,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
         </tr>`).join('')}
         </tbody>
       </table>
-      <p class="note">「已发现未接」= 登记过但脚本里还没有适配器函数，不是配置能解决的。接入要在 <code>skill-scan.mjs</code> 里写一个适配器；「自动探测」列是每次跑 <code>--sources</code> 重新探测得到的结论（llms.txt / openapi.json / api/skills / api/v1/skills 等公开入口），与手写结论冲突时以「已人工核实」为准。</p>
+      <p class="note">「已发现未接」= 登记过但脚本里还没有适配器函数，不是配置能解决的。接入要在 <code>skill-scan.mjs</code> 里写一个适配器；「自动探测」列是每次跑 <code>--sources</code> 重新探测得到的结论（llms.txt / openapi.json / api/skills / api/v1/skills 等公开入口），与手写结论冲突时以「已人工核实」为准。<br>退出机制：源名后带「疑似失效 / 建议移除 / 不稳定」标签的，是探活历史自动判出来的——连续 2 轮失败标疑似失效，3 轮建议移除，时好时坏标不稳定。移除用 <code>--sources-drop "&lt;源名&gt;"</code>（同时删 registry 与候选清单，不会复活），只看建议用 <code>--sources-prune</code>。</p>
     </details>` : ''}
     <p class="note">上次数据源发现：${srcInfo.lastDiscovery || '从未'}${srcInfo.ageDays !== null ? `（距今 ${srcInfo.ageDays} 天）` : ''}${srcInfo.overdue ? '　—　已超过一周，该跑一次「数据源发现」了' : ''}。发现步骤独立执行，用 <code>references/discovery-prompts.md</code> 里的提示词搜索新站，再登记进清单。</p>
   </section>` : '';
@@ -2691,6 +2785,8 @@ const SOURCES = {
 
 async function main() {
   if (RENDER_FROM) return renderOnly();
+  if (SOURCES_DROP) return dropSource(SOURCES_DROP);
+  if (FLAGS.has('--sources-prune')) return pruneSources();
   if (SOURCES_FILE) return registerSources(SOURCES_FILE, SOURCES_DOC, POS[0] || 'upwork');
   if (FLAGS.has('--sources-check')) return showSources(SOURCES_DOC);
   if (KW_FILE) return mainKw();

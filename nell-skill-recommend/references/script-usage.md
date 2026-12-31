@@ -70,6 +70,33 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 
 > 注意：`--sources` 会多发一批探测请求（每个站约 7–20 个），不可达的站每个最多等 7 秒；整轮发现通常 1–3 分钟。日常检索不受影响。
 
+### 退出机制（移除与剪枝）
+
+清单不能只增不减。每轮登记都会把结果写进探活历史（保留最近 5 轮），据此自动判生命周期：
+
+| 状态 | 触发条件 | 含义 |
+|---|---|---|
+| 正常 | 最近一轮取到了东西 | 继续留着 |
+| 疑似失效 | 连续 2 轮探活失败 | 先观察一轮 |
+| 建议移除 | 连续 3 轮探活失败 | 该删了 |
+| 不稳定 | 最近的轮次里时好时坏 | 站点在抽风，接入要加缓存与降级 |
+
+两种命令：
+
+```bash
+# 只看建议：连续失败的源 + 建议动作（不删任何东西）
+node scripts/skill-scan.mjs --sources-prune
+
+# 移除一个源：同时删掉 registry 条目与候选清单里的同名条目，避免下一轮复活
+node scripts/skill-scan.mjs --sources-drop "OpenClaw Directory"
+```
+
+- `--sources-drop` 会在包内 `references/source-candidates.json` 与工作目录的 `sources-candidates.json` 里同步删除同名条目；两个文件都没有该条目时只删 registry。
+- **不会自动删除任何源**：判定只给建议，删除永远是显式动作——避免把「今天抽风」的站误删。
+- 「不是 skill 源」这类判断也要用 `--sources-drop` 手动清（例如 OpenClaw Directory 实测是指南/博客站，没有 /skills 列表页）。
+- 已接入的源（BUILTIN_SOURCES）不在候选流程里；某个已接入源失效时，先在页面「数据源新鲜度」里看到，再用适配器里的降级逻辑处理。
+- 生命周期状态会出现在：结果页「数据源清单」折叠块（源名后的标签）、`--sources-check` 输出、`registry-snapshot.md` 的「生命周期」列。
+
 ## 多关键词模式（`--kw-file`）
 
 关键词文件格式（也可参考包内 `examples/keywords.example.json`）：

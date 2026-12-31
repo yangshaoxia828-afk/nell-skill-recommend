@@ -157,7 +157,8 @@ node scripts/skill-scan.mjs --sources references/source-candidates.json --source
 ```
 
 4. 看清单：哪些站可达、哪些只是「已发现未接」。**接一个新源要写适配器**（脚本里 SOURCES 的一个函数），不是配置能解决的；
-5. 只看状态、不重跑：`node scripts/skill-scan.mjs --sources-check`。
+5. 只看状态、不重跑：`node scripts/skill-scan.mjs --sources-check`；
+6. 处理失效的源（清单不能只增不减）：`--sources-prune` 看建议（连续 2 轮失败标「疑似失效」、3 轮标「建议移除」、时好时坏标「不稳定」），`--sources-drop "<源名>"` 移除（同时删 registry 与候选清单，不会复活）。脚本只给建议，删除永远是显式动作。
 
 已接入的源（12 个）在结果页「数据源清单」区块里列着；已发现但还没写适配器的也列着，标「已发现未接」，并在「为什么还没接」折叠块里写明**未接入原因**与**简单接入方案**（细节见 `references/unconnected-sources.md`）。
 
@@ -205,6 +206,7 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | `references/discovery-prompts.md` | 跑数据源发现步骤时（提示词 + 候选文件格式） |
 | `references/unconnected-sources.md` | 用户问「为什么这个源没接」或决定接哪个新源时（未接入原因 + 简单接入方案） |
 | `references/data-sources.md` | 需要知道「还有哪些站点可以找 skill」时（榜单 / 补充来源 / 人工评价 / 社区渠道全景 + 接入状态） |
+| `references/skill-数据源.md` | 原始手写版数据源笔记（内容一字未改，`data-sources.md` 由它整理而来） |
 | `references/source-candidates.json` | 跑数据源发现时（累积候选清单：新站追加进去，脚本逐个探活） |
 | `references/registry-snapshot.md` | 想一眼看当前登记了哪些源时（发现步骤用 `--sources-doc` 刷新的快照） |
 | `references/security-audit.md` | 用户要求手工审一个具体 skill 时（零安装的安全评测流程与五家分歧样例） |
