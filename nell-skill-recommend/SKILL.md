@@ -1,0 +1,129 @@
+---
+name: nell-skill-recommend
+description: |
+  Nell 的 skill 推荐流程：需求分析（必要时补问）→ 生成关键词组合 → 跑 skill-scan.mjs → 综合安全分与口碑分给出 TOP10 推荐，并保留全量结果入口。
+  触发场景：用户说 "帮我找 XXX 相关的 skill" "有什么技能能做 X" "推荐几个 skill" "这些 skill 哪个值得装" "帮我评估这些技能安不安全" "按安全分排个 TOP10" "重新跑一次 skill 推荐"。
+  也适用于：用户给出一批技能名要排序、要安全评分、要口碑对比、要生成可视化推荐页。
+  触发禁用：用户要安装/卸载某个具体技能（直接给命令即可）、要创建或修改技能本身（用 skill-creator）、要写 skill 生态调研报告（那是资料整理，不是推荐）。
+---
+
+# Nell skill 推荐流程
+
+把一句「我想找 XXX 相关的 skill」变成 **TOP10 推荐 + 全量结果可查看入口**。搜索与打分全部交给包内脚本，本技能负责需求澄清、关键词设计和结果解读。
+
+## 运行脚本
+
+脚本位置按顺序解析（`scripts/run.sh` 已实现）：
+
+1. 环境变量 `SKILL_SCAN`（指向任意 `skill-scan.mjs`）
+2. 包内 `scripts/skill-scan.mjs`
+
+```bash
+bash scripts/run.sh upwork "upwork proposal" freelance --audit \
+  --md scan-upwork.md --json scan-upwork.json --html upwork-综合推荐.html
+```
+
+依赖：Node 18+（自带 fetch）、全局 playwright（脚本用 `createRequire` 引用，路径可用 `SKILL_SCAN_NODE_MODULES` 覆盖）。**不要为了跑这个流程安装任何软件**——缺依赖就报告缺什么，让用户决定。
+
+## 第 1 步：需求分析与补问
+
+先拆需求，落到「需求卡」：
+
+| 维度 | 说明 | 例 |
+|---|---|---|
+| 领域 / 平台 | 服务于哪个市场或工具 | Upwork、Fiverr、GitHub |
+| 用户角色 | 决定选哪类技能 | 自由职业者 / 客户（招聘方）/ 机构 |
+| 任务阶段 | 同角色的不同环节 | 找单 → 筛选 → 提案 → 沟通 → 交付 → 收款 |
+| 硬约束 | 不可妥协的条件 | 只要 Verified、必须中文、要有 GitHub 仓库 |
+| 输出偏好 | 语言、条数、是否落盘 | 中文、TOP10、生成 md + html |
+| 时间范围 | 只看近期活跃 | 近 30 天有更新 |
+
+补问规则（只问会改变关键词或筛选标准的问题）：
+
+1. 一次最多 3 个问题，每题给 2–4 个选项并标一个推荐项；
+2. 用户没答但流程能继续 → 按默认假设推进，并在结果开头一行写明假设；
+3. 已有上下文能回答的不要再问。
+
+最容易漏的是**角色**：自由职业者找单和客户招人关键词完全不同（`upwork proposal` vs `hire on upwork`），不问清楚会跑偏。
+
+需求卡模板：
+
+```markdown
+- 需求：<一句话>
+- 平台 / 领域：<...>
+- 角色：<...> ｜ 任务阶段：<...>
+- 硬约束：<...>（无则写「无」）
+- 输出偏好：<语言 / TOP N / 是否落盘>
+- 假设（未问答默认）：<...>
+```
+
+## 第 2 步：生成关键词组合
+
+不要只搜一个词。用「核心词 × 场景词 × 同义词/平台别名」生成 **3–8 组**，并保留 1 个宽泛词兜底召回。
+
+| 类型 | 作用 | 例（upwork 接单） |
+|---|---|---|
+| 核心词 | 主召回 | `upwork` |
+| 场景词 | 对齐任务阶段 | `upwork proposal`、`upwork bid`、`clients` |
+| 同义词 / 平台别名 | 补漏 | `freelance`、`gig`、`contract` |
+| 宽泛词 | 找「热门但名字里没有」的 | `job` |
+
+输出一张表（# / 关键词 / 类型 / 目的 / 预期命中），命令里用空格分隔一次跑完。
+
+## 第 3 步：跑脚本
+
+- `--audit` 必加：没有它就没有分档、五家审计、口碑与综合推荐；
+- `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
+- 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
+- 多个关键词各自搜索一遍，耗时按关键词数线性增长。
+
+脚本内部流水线：
+
+```
+search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
+  → curate()      合并去重、剔除高危/长尾/子技能噪声，分首选·补强·需自审·Caution
+  → audit()       skills.sh tele/audit + 五家明细 → 综合分 + 逐条理由
+  → reputation()  GitHub / ClawHub / SkillsReview → 口碑分 → 综合分 → TOP10
+  → render*()     Markdown / JSON / HTML
+```
+
+产出文件与选项细节见 `references/script-usage.md`。
+
+## 第 4 步：综合分析 → TOP10
+
+打分口径与硬规则见 `references/scoring.md`（脚本已实现，汇报时原样引用，不要自己改权重）。
+
+**输出结构**（固定）：
+
+1. 需求卡（含假设）
+2. 关键词组合表
+3. TOP10 表：# / 技能 / 功能（中文）/ 综合 / 安全 / 口碑 / GitHub 地址
+4. TOP10 明细：每条给综合分、中文功能、安全理由、口碑信号、来源链接与 GitHub 地址
+5. 「其它结果查看入口」表：全量原始表、结构化 JSON、分档、安全评测各在哪个文件
+
+汇报时先给结论再给细节，并把两条限制讲清楚：**首选档的 ClawHub 技能多数没有第三方安全分**；**ClawHub 站内评论正文拿不到**（公开 API 只有计数），口碑实际靠 GitHub 星标与 SkillsReview。
+
+## Windows (win32) 说明
+
+- 脚本本体是跨平台 Node 脚本，Windows 上直接 `node scripts/skill-scan.mjs <关键词...> --audit` 即可，不需要 bash。
+- `scripts/run.sh` 是 bash 包装：Windows 用 Git Bash 执行（`bash scripts/run.sh ...`），或绕过它直接调 node。
+- 全局 playwright 的引用路径在 Windows 上通常不是 `/opt/homebrew/lib/node_modules/`，用环境变量覆盖：
+  PowerShell `$env:SKILL_SCAN_NODE_MODULES = "$env:APPDATA\npm\node_modules"`，cmd `set SKILL_SCAN_NODE_MODULES=%APPDATA%\npm\node_modules`。
+- 缓存目录同样来自 `HOME`：Windows 上 `HOME` 可能为空，此时用 `%USERPROFILE%\.cache\skill-scan` 或设置 `HOME` 环境变量。
+- 产出文件名含中文（如 `upwork-综合推荐.html`）在 Windows 上正常可用；若用旧版 cmd 打开需注意编码。
+
+## 参考文件
+
+| 文件 | 什么时候读 |
+|---|---|
+| `references/flow.md` | 需要完整四步流程、产出物清单、一页速查时 |
+| `references/scoring.md` | 汇报分数、解释为什么某条被剔除或降级时 |
+| `references/script-usage.md` | 写命令、解释选项、排查缓存与限流时 |
+
+## 边界与注意
+
+- **不要安装软件**：LobeHub CLI、SkillHub CN CLI 都要注册或 `curl|bash`，一律跳过。
+- **功能描述非中文时**脚本会自动翻译：先查 `~/.cache/skill-scan/zh-dict.json`，再试 MyMemory，失败保留原文；译文明显不通时手动写入词典后重跑。
+- **GitHub API 未认证 60 次/小时**：仓库信息、目录树、SKILL.md 描述都有 12–24 小时缓存；限流时先用 `--no-browser` 或等重置，不要绕过限流。
+- **不下载源码做自评**：没有第三方安全分的技能标「需自检」即可，除非用户明确要求按「单个 skill 安全评测流程」第 4/5 步手工审查。
+- 脚本对 skills.sh 审计结果按 `source/slug` 建索引，同名技能跨仓库不会串台；评分与页面不符时先怀疑缓存（`~/.cache/skill-scan/`）。

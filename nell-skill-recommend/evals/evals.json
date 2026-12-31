@@ -1,0 +1,23 @@
+{
+  "skill_name": "nell-skill-recommend",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "我想找 upwork 接单相关的 skill，帮我推荐几个",
+      "expected_output": "先确认角色（自由职业者找单 vs 客户招人）或写明假设；给出 3–8 组关键词表；跑 bash scripts/run.sh --audit；输出需求卡、关键词表、TOP10 表与明细、其它结果入口；说明首选档 ClawHub 技能多数无第三方安全分、站内评论正文拿不到",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "帮我评估这几个技能安不安全：upwork-profile-optimizer、write-proposal、recoup-internal-upwork",
+      "expected_output": "跑脚本或按口径逐条给安全分与扣分理由；指出 recoup-internal-upwork 属高危应剔除；说明同名技能按 source/slug 区分，避免跨仓库串台；给出五家各自的判定",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "按安全分和口碑给 fiverr 相关的 skill 排个 TOP10，做成网页",
+      "expected_output": "生成关键词组合（含 fiverr / freelance / gig 等）；跑 --audit --md --json --html；输出 TOP10 表与明细（含中文功能、GitHub 地址）并交付 html 文件；无第三方安全分的列进待补清单",
+      "files": []
+    }
+  ]
+}
