@@ -76,7 +76,23 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
   --md scan-upwork.md --json scan-upwork.json --html upwork-综合推荐.html
 ```
 
-常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）、`--kw-file` / `--kw-doc` / `--kw-limit` / `--kw-candidates`。
+常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）、`--open`（跑完自动用系统浏览器打开结果页）、`--kw-file` / `--kw-doc` / `--kw-limit` / `--kw-candidates` / `--usage` / `--render`。
+
+### 结果页上的「本次运行消耗」
+
+页面底部有一张消耗表：**总耗时与分阶段耗时**（关键词分析 / 每组检索 / 浏览器层 / 安全评测 / 人工评价）、**网络请求数与失败数**、**缓存命中/未命中**、**翻译调用次数**——这些都由脚本实测。
+
+模型 token 由脚本自己测不到（脚本不调用 LLM，描述翻译走 MyMemory 公共接口），靠 `--usage` 传入：
+
+```json
+{ "total": 12345, "input": 8000, "output": 4345, "model": "MiniMax-M3.1-Flash", "source": "账号 Token Plan 日计数增量" }
+```
+
+事后补 token 时不必重跑检索，用 `--render` 重渲染即可：
+
+```bash
+node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usage.json --open
+```
 
 产出：`scan-<kw>.md`（全量）、`scan-<kw>.json`（结构化）、`<kw>-综合推荐.html`（可视化网页）。
 

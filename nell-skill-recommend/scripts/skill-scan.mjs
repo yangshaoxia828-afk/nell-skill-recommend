@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -51,6 +51,8 @@ let KW_FILE = null;
 let KW_DOC = null;
 let KW_LIMIT = KW_DEFAULT_LIMIT;
 let KW_CANDIDATES = KW_DEFAULT_CANDIDATES;
+let USAGE_FILE = null;
+let RENDER_FROM = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -61,6 +63,8 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--html') HTML_OUT = v;
     else if (a === '--kw-file') KW_FILE = v;
     else if (a === '--kw-doc') KW_DOC = v;
+    else if (a === '--usage') USAGE_FILE = v;
+    else if (a === '--render') RENDER_FROM = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -76,6 +80,12 @@ const AUDIT = FLAGS.has('--audit');
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 skill-scan/1.0';
 
+/* 运行消耗统计：请求数 / 缓存命中 / 翻译调用 / 分阶段耗时 */
+const STATS = { requests: 0, failures: 0, cacheHits: 0, cacheMiss: 0, translations: 0, retries: 0 };
+const TIMINGS = [];
+const mark = (stage, ms) => { TIMINGS.push({ stage, ms: Math.round(ms) }); };
+const fmtMs = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒` : `${(ms / 1000).toFixed(1)} 秒`);
+
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
 
 async function getJSON(url, { timeout = 30000 } = {}) {
@@ -88,9 +98,11 @@ async function getJSON(url, { timeout = 30000 } = {}) {
     headers['X-GitHub-Api-Version'] = '2022-11-28';
   }
   try {
+    STATS.requests += 1;
     const r = await fetch(url, { signal: ctl.signal, headers });
     const text = await r.text();
     if (!r.ok) {
+      STATS.failures += 1;
       if (r.status === 403 && /rate limit/i.test(text)) {
         const err = new Error('GitHub API 限流（未认证 60 次/小时）。设置 GITHUB_TOKEN 环境变量可提升到 5000 次/小时');
         err.rateLimited = true;
@@ -100,6 +112,7 @@ async function getJSON(url, { timeout = 30000 } = {}) {
     }
     try { return JSON.parse(text); } catch { return text; }
   } catch (e) {
+    STATS.failures += 1;
     if (e.rateLimited) throw e;
     return null;
   }
@@ -131,15 +144,69 @@ function openInBrowser(file) {
   }
 }
 
+/** 读 --usage 传入的 token 用量（可含 tokens/input/output/model/source/note） */
+function readUsageFile(file) {
+  if (!file) return null;
+  try {
+    const d = JSON.parse(readFileSync(file, 'utf8'));
+    const t = d.tokens || d;
+    if (t == null || typeof t !== 'object') return null;
+    return {
+      total: t.total ?? t.tokens ?? null,
+      input: t.input ?? t.input_tokens ?? null,
+      output: t.output ?? t.output_tokens ?? null,
+      cumulative: t.cumulative ?? null,
+      model: t.model || '',
+      source: t.source || '',
+      note: t.note || '',
+      raw: d,
+    };
+  } catch (e) {
+    console.error(`⚠️ usage 文件读不了，已忽略：${file}`);
+    return null;
+  }
+}
+
+/** 本次运行的消耗快照：耗时分阶段 + 请求/缓存计数 + token */
+function usageSnapshot(totalMs, tokens) {
+  return {
+    totalMs: Math.round(totalMs),
+    stages: TIMINGS.slice(),
+    requests: STATS.requests,
+    failures: STATS.failures,
+    cacheHits: STATS.cacheHits,
+    cacheMiss: STATS.cacheMiss,
+    translations: STATS.translations,
+    tokens: tokens || null,
+  };
+}
+
+function tokenText(t) {
+  if (!t) return '未采集（脚本自身不调用 LLM；用 <code>--usage</code> 传入本次运行的 token 用量）';
+  const bits = [];
+  const num = (v) => (v == null ? '' : Number(v).toLocaleString('en-US'));
+  if (t.total != null) bits.push(`本次消耗 ${num(t.total)} tokens`);
+  else bits.push('本次消耗未测到');
+  if (t.input != null) bits.push(`输入 ${num(t.input)}`);
+  if (t.output != null) bits.push(`输出 ${num(t.output)}`);
+  if (t.cumulative != null) bits.push(`账号累计 ${num(t.cumulative)} tokens`);
+  if (t.model) bits.push(`模型 ${t.model}`);
+  if (t.source) bits.push(`来源：${t.source}`);
+  if (t.note) bits.push(t.note);
+  return bits.join('；') || '未提供';
+}
+
 function cachePath(key) {
   mkdirSync(CACHE_DIR, { recursive: true });
   return join(CACHE_DIR, key);
 }
 function cacheRead(key, maxAgeH = 24) {
   const p = cachePath(key);
-  if (!existsSync(p)) return null;
+  if (!existsSync(p)) { STATS.cacheMiss += 1; return null; }
   const age = (Date.now() - Date.parse(require('node:fs').statSync(p).mtimeMs)) / 36e5;
-  return age > maxAgeH ? null : readFileSync(p, 'utf8');
+  if (age > maxAgeH) { STATS.cacheMiss += 1; return null; }
+  STATS.cacheHits += 1;
+  return readFileSync(p, 'utf8');
 }
 function cacheWrite(key, data) {
   try { writeFileSync(cachePath(key), data); } catch { /* ignore */ }
@@ -1008,6 +1075,7 @@ async function translateToZh(text) {
   const d = zhDict();
   if (d[t]) return d[t];
   try {
+    STATS.translations += 1;
     const r = await getJSON(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(t)}&langpair=en|zh-CN`, { timeout: 15000 });
     const q = r && r.responseData && r.responseData.translatedText;
     if (typeof q === 'string' && hasCJK(q) && !/MYMEMORY WARNING/i.test(q)) {
@@ -1220,7 +1288,7 @@ const HTML_STYLE = `
   }
 `;
 
-function renderHtmlReputation(rows, curated, keyword, kwInfo = null) {
+function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const top = sorted.slice(0, 10);
   const rest = sorted.slice(10);
@@ -1331,6 +1399,21 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null) {
 
   const topCount = kwBest ? `${kwBest.hits} 条命中 · ${kwBest.scored} 条有第三方评分` : `${top.length} 条`;
 
+  /* 本次运行消耗：耗时（分阶段）+ 请求/缓存 + token */
+  const costSection = usage ? `<section id="cost">
+    <div class="sec-head"><h2>本次运行消耗</h2><span class="n">${htmlEsc(fmtMs(usage.totalMs))}</span></div>
+    <div class="cards">
+      <div class="card"><h4>总耗时</h4><p>${usage.partial ? '未记录（重渲染）' : `${htmlEsc(fmtMs(usage.totalMs))}（${(usage.totalMs / 1000).toFixed(1)} 秒）`}</p></div>
+      <div class="card"><h4>网络与缓存</h4><p>${usage.partial ? '未记录（重渲染）' : `${usage.requests} 次请求${usage.failures ? `，${usage.failures} 次失败` : '，无失败'}；缓存命中 ${usage.cacheHits} 次 / 未命中 ${usage.cacheMiss} 次；翻译调用 ${usage.translations} 次。`}</p></div>
+      <div class="card"><h4>模型 token</h4><p>${tokenText(usage.tokens)}</p></div>
+    </div>
+    ${(usage.stages || []).length ? `<table>
+      <thead><tr><th>阶段</th><th class="n">耗时</th></tr></thead>
+      <tbody>${usage.stages.map((s) => `<tr><td>${htmlEsc(s.stage)}</td><td class="n">${htmlEsc(fmtMs(s.ms))}</td></tr>`).join('')}</tbody>
+    </table>` : '<p class="note">这份页面是重渲染的，原始运行记录里没有分阶段耗时。</p>'}
+    <p class="note">耗时由脚本实测；token 用量来自 <code>--usage</code> 传入的运行记录，脚本自身不调用 LLM（描述翻译走 MyMemory 公共接口，不消耗 token）。</p>
+  </section>` : '';
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1351,7 +1434,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null) {
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
   ${kwSection}
-  <nav class="sticky"><a href="#keywords">搜索关键词</a><a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a></nav>
+  <nav class="sticky"><a href="#keywords">搜索关键词</a><a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
     ${topSection}
@@ -1384,6 +1467,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null) {
     </div>
     <p class="note">数据来源：skills.sh 审计 API、GitHub API、ClawHub 站内、SkillsReview。生成脚本：<code>skill-scan.mjs --curate --audit --html</code>。</p>
   </section>
+  ${costSection}
   <footer>${htmlEsc(keyword)} 技能推荐 · 由 skill-scan.mjs 生成 · 单文件离线可用</footer>
 </div>
 <script>
@@ -1630,9 +1714,12 @@ const SOURCES = {
 };
 
 async function main() {
+  if (RENDER_FROM) return renderOnly();
   if (KW_FILE) return mainKw();
+  const runStart = Date.now();
   const all = [];
   for (const kw of KEYWORDS) {
+    const kStart = Date.now();
     console.error(`\n🔍 关键词：${kw}`);
     for (const [name, fn] of Object.entries(SOURCES)) {
       process.stderr.write(`  → ${name} ... `);
@@ -1646,12 +1733,15 @@ async function main() {
       console.error(`${r.items.length} 条 / ${((Date.now() - t0) / 1000).toFixed(1)}s ${r.note ? `(${r.note})` : ''}`);
       all.push({ keyword: kw, ...r });
     }
+    mark(`检索 ${kw}`, Date.now() - kStart);
   }
 
   let browserResults = [];
   if (USE_BROWSER) {
     console.error('  → 浏览器层 (SPA 站点) ...');
+    const bStart = Date.now();
     browserResults = await browserLayer(KEYWORDS[0]);
+    mark('浏览器层', Date.now() - bStart);
     console.error(`  完成，${browserResults.length} 个站点`);
   }
 
@@ -1664,13 +1754,17 @@ async function main() {
       ...curated.tiers.secondary.map((e) => ({ ...e, tier: '补强' })),
       ...curated.tiers.review.map((e) => ({ ...e, tier: '需自审' })),
     ];
+    const aStart = Date.now();
     auditRows = await auditSkills(targets);
+    mark('安全评测', Date.now() - aStart);
     console.error(`  完成，${auditRows.length} 条（其中 ${auditRows.filter((r) => r.audits.length).length} 条有审计记录）`);
   }
   let reputationRows = null;
   if (auditRows) {
     console.error('  → 人工评价（GitHub / ClawHub / SkillsReview）...');
+    const rStart = Date.now();
     reputationRows = await collectReputation(auditRows);
+    mark('人工评价', Date.now() - rStart);
     console.error(`  完成，${reputationRows.length} 条`);
   }
   let md = renderMarkdown(all, browserResults);
@@ -1687,6 +1781,7 @@ async function main() {
   if (JSON_OUT) {
     writeFileSync(JSON_OUT, JSON.stringify({
       keywords: KEYWORDS, sources: all, browser: browserResults,
+      usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
       curated: serialiseCurate(curated),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
       ...(reputationRows ? { reputation: serialiseReputation(reputationRows) } : {}),
@@ -1701,7 +1796,7 @@ async function main() {
     if (!reputationRows) {
       console.error('HTML 需要 --audit（会一起跑口碑与综合推荐）');
     } else {
-      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0]));
+      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE))));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -1712,8 +1807,69 @@ async function main() {
 
 /* ───────────────────────── 多关键词主流程 ───────────────────────── */
 
+/** 从已有 JSON 重渲染结果页（不重新检索；用于事后补上 token 用量再刷新页面） */
+function renderOnly() {
+  if (!HTML_OUT) {
+    console.error('--render 需要配合 --html <file>：node skill-scan.mjs --render scan.json --html 结果.html [--usage usage.json]');
+    process.exit(1);
+  }
+  let data;
+  try {
+    data = JSON.parse(readFileSync(RENDER_FROM, 'utf8'));
+  } catch (e) {
+    console.error(`读不了 ${RENDER_FROM}：${e.message}`);
+    process.exit(1);
+  }
+  const rows = (data.reputation || []).map((r) => ({ ...r, securityReasons: r.securityReasons || [] }));
+  const curated = { tiers: { high: (((data.curated || {}).tiers || {}).high) || [] } };
+  const kwinfo = data.keywords && !Array.isArray(data.keywords) ? data.keywords : null;
+
+  let kwInfo = null;
+  if (kwinfo && Array.isArray(kwinfo.views)) {
+    const repByKey = new Map();
+    for (const r of rows) repByKey.set(`${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`, r);
+    const groups = kwinfo.views.map((v) => {
+      const g = (kwinfo.groups || []).find((x) => x.id === v.id) || {};
+      return {
+        id: v.id, label: v.label, note: g.note || '', score: g.finalScore ?? 0, reasons: g.reasons || [],
+        best: !!v.best, hits: v.hits || 0, scored: v.scored || 0,
+        items: (v.items || []).map((it) => {
+          const rep = repByKey.get(`${String(it.owner || '').toLowerCase()}/${String(it.name || '').toLowerCase()}`) || null;
+          return {
+            ...it, rep,
+            combined: rep ? rep.combined : it.combined,
+            securityScore: rep ? rep.securityScore : it.securityScore,
+            reputationScore: rep ? rep.reputationScore : it.reputationScore,
+            desc: it.desc || '',
+          };
+        }),
+      };
+    });
+    kwInfo = {
+      requirement: kwinfo.requirement, core: kwinfo.core, docPath: kwinfo.doc,
+      bestId: kwinfo.best, groups, cmd: '',
+    };
+  }
+
+  const stored = data.usage || null;
+  const fileTokens = readUsageFile(USAGE_FILE);
+  const usage = stored
+    ? { ...stored, tokens: fileTokens || stored.tokens || null }
+    : (fileTokens
+      ? { totalMs: 0, stages: [], requests: 0, failures: 0, cacheHits: 0, cacheMiss: 0, translations: 0, tokens: fileTokens, partial: true }
+      : null);
+
+  const keyword = (kwinfo && kwinfo.bestLabel) || (Array.isArray(data.keywords) ? data.keywords.join(' / ') : '');
+  writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage));
+  console.error(`HTML 已重渲染 ${HTML_OUT}（来自 ${RENDER_FROM}，未重新检索）`);
+  if (FLAGS.has('--open')) {
+    console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
+  }
+}
+
 /** 每组关键词各跑一遍 API 层；被选中的那组额外跑浏览器层 */
 async function mainKw() {
+  const runStart = Date.now();
   const kw = loadKwFile(KW_FILE);
   if (kw.groups.length < KW_MIN_GROUPS) {
     console.error(`⚠️ 关键词只有 ${kw.groups.length} 组（建议 ${KW_MIN_GROUPS}–${KW_MAX_GROUPS} 组）`);
@@ -1727,6 +1883,7 @@ async function mainKw() {
   for (const g of analysis.ranked) {
     g.coreHitText = g.tokens.filter((t) => kw.core.some((c) => c === t || (c.includes(t) && t.length >= 3))).join('、');
   }
+  mark('关键词分析', Date.now() - runStart);
   console.error(`\n🧠 关键词分析：${analysis.groups.length} 组，最优 = ${best.label}（${best.finalScore} 分）`);
 
   // 1) 先把关键词清单落文档（清单 + 分析结论）
@@ -1751,6 +1908,7 @@ async function mainKw() {
   const all = [];
   const groupResults = {};
   for (const g of analysis.groups) {
+    const gStart = Date.now();
     console.error(`\n🔍 [${g.id}] 关键词：${g.label}`);
     const res = [];
     for (const [name, fn] of Object.entries(SOURCES)) {
@@ -1767,13 +1925,16 @@ async function mainKw() {
       all.push({ keyword: g.label, groupId: g.id, ...r });
     }
     groupResults[g.id] = res;
+    mark(`检索 ${g.label}`, Date.now() - gStart);
   }
 
   // 3) 浏览器层只对选中的那组跑（最贵）
   let browserResults = [];
   if (USE_BROWSER) {
     console.error(`\n  → 浏览器层 (SPA 站点，关键词「${best.label}») ...`);
+    const bStart = Date.now();
     browserResults = await browserLayer(best.label);
+    mark('浏览器层', Date.now() - bStart);
     console.error(`  完成，${browserResults.length} 个站点`);
   }
 
@@ -1797,10 +1958,14 @@ async function mainKw() {
         return (rank[a.tier] - rank[b.tier]) || (b.installs - a.installs);
       })
       .slice(0, KW_CANDIDATES);
+    const aStart = Date.now();
     auditRows = await auditSkills(targets);
+    mark('安全评测', Date.now() - aStart);
     console.error(`  完成，${auditRows.length} 条（其中 ${auditRows.filter((r) => r.audits.length).length} 条有审计记录）`);
     console.error('  → 人工评价（GitHub / ClawHub / SkillsReview）...');
+    const rStart = Date.now();
     reputationRows = await collectReputation(auditRows);
+    mark('人工评价', Date.now() - rStart);
     console.error(`  完成，${reputationRows.length} 条`);
   }
 
@@ -1874,12 +2039,14 @@ async function mainKw() {
         views: groupViews.map((v) => ({
           id: v.id, label: v.label, best: v.best, hits: v.hits, scored: v.scored,
           items: v.items.map((i) => ({
-            name: i.name, repo: i.repo, link: i.link, installs: i.installs, tier: i.tier,
+            name: i.name, owner: i.owner, repo: i.repo, link: i.link, installs: i.installs,
+            tier: i.tier, desc: i.desc,
             combined: i.combined, securityScore: i.securityScore, reputationScore: i.reputationScore,
           })),
         })),
       },
       keywords_searched: all.map((s) => ({ keyword: s.keyword, groupId: s.groupId, source: s.source, count: s.items.length, note: s.note || '' })),
+      usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
       sources: all, browser: browserResults,
       curated: serialiseCurate(curated),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
@@ -1898,7 +2065,7 @@ async function mainKw() {
       writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, best.label, {
         requirement: kw.requirement, core: kw.core, docPath, bestId: best.id,
         groups: groupViews, cmd: docCmd,
-      }));
+      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE))));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);

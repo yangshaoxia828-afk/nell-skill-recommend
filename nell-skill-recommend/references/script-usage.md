@@ -27,6 +27,8 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--kw-candidates <n>` | 送去审计的候选上限（默认 30，按安装量截取，控制 GitHub 限流风险） |
 | `--kw-plan` | 只做关键词分析并落清单文档，不搜索（试词、调口径用） |
 | `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
+| `--usage <file>` | 传入 token 用量 JSON，页面的「本次运行消耗」会显示（脚本自己测不到 LLM token） |
+| `--render <scan.json>` | 不重新检索，用已有 JSON 重渲染结果页（补 token 用量后刷新页面用） |
 
 ## 多关键词模式（`--kw-file`）
 
@@ -67,6 +69,30 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 | `<kw>-curated.md` | 只含推荐分档 + 安全评测 + 综合推荐 | `--curate --md` |
 
 `reputation` 字段里每条含：`securityScore / grade / reasons / providers`（五家各自的判定）、`reputationScore`、`combined`、`desc`（原文）与 `descZh`（中文译文）。
+
+## 本次运行消耗（页面上有）
+
+结果页底部有「本次运行消耗」区块，内容：
+
+| 指标 | 来源 | 说明 |
+|---|---|---|
+| 总耗时 + 分阶段耗时 | 脚本实测 | 关键词分析 / 每组检索 / 浏览器层 / 安全评测 / 人工评价 |
+| 网络请求数、失败数 | 脚本实测 | 每次 HTTP 请求计数 |
+| 缓存命中 / 未命中 | 脚本实测 | `~/.cache/skill-scan/` 命中情况 |
+| 翻译调用次数 | 脚本实测 | MyMemory 公共接口，不消耗 LLM token |
+| 模型 token | `--usage` 传入 | 脚本自身不调用 LLM，token 由运行时统计后传入 |
+
+`--usage` 文件格式：
+
+```json
+{ "total": 12345, "input": 8000, "output": 4345, "model": "MiniMax-M3.1-Flash", "source": "账号 Token Plan 日计数增量" }
+```
+
+补 token 后刷新页面（不重跑检索）：
+
+```bash
+node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usage.json --open
+```
 
 ## 耗时
 

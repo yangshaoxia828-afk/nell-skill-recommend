@@ -99,6 +99,8 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--kw-doc`：关键词清单文档输出路径（默认与 `--kw-file` 同名 `.md`）；
 - `--audit` 必加：没有它就没有分档、五家审计、口碑与综合推荐；
 - `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
+- `--usage <file>`：传入本次运行的 token 用量 JSON（`{"total":123,"input":80,"output":43,"model":"...","source":"..."}`），页面的「本次运行消耗」会显示它；
+- `--render <scan.json>`：不重新检索，直接用已有 JSON 重渲染结果页（事后补 token 用量时用，避免重跑一遍）；
 - `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
 - 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
 - 关键词组越多耗时越长；`--kw-limit` 控制每组在结果页显示多少条，`--kw-candidates` 控制送去审计的候选上限。
@@ -132,13 +134,26 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 
 汇报时先给结论再给细节，并把两条限制讲清楚：**首选档的 ClawHub 技能多数没有第三方安全分**；**ClawHub 站内评论正文拿不到**（公开 API 只有计数），口碑实际靠 GitHub 星标与 SkillsReview。
 
-## 第 5 步：打开结果页
+## 第 5 步：打开结果页 + 补 token
 
 脚本带 `--open` 时会在写完 HTML 后自动用系统默认浏览器打开（macOS `open` / Windows `start` / Linux `xdg-open`）。
 
 - 命令跑完后**确认页面确实打开了**：日志里应有「已在浏览器打开 …」；若显示「打开失败」，说明系统没有默认浏览器关联，直接把文件路径告诉用户；
 - 跑在 MCode 桌面端时，除系统浏览器外还可用应用内浏览器打开同一个文件路径，方便用户边看边问；
 - 不要重复启动第二次跑；同一个结果页反复开是浪费。
+
+**token 用量（脚本测不到，由你补）**：脚本自身不调用 LLM，耗时与请求数它自己会测；token 只有运行时知道。做法：
+
+1. 跑之前记一次账号 Token Plan 用量作基线（桌面端用 `usage_get` 工具读）；
+2. 跑完再读一次，差额就是这次跑消耗的 token；
+3. 写成 `usage.json`：`{"total": 12345, "source": "账号 Token Plan 日计数增量", "model": "<本次用的模型>"}`；
+4. 不必重跑检索，用重渲染刷新页面：
+
+```bash
+node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usage.json --open
+```
+
+刷新后的页面「本次运行消耗」区块会同时显示**分阶段耗时、网络与缓存计数、token 用量**。
 
 ## Windows (win32) 说明
 

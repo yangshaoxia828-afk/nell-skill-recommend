@@ -51,6 +51,7 @@ bash scripts/run.sh <kw...> --audit --md scan-<kw>.md --json scan-<kw>.json --ht
 3 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --audit --md ... --json ... --html ... --open
 4 结果 → TOP10（安全 0.6 + 口碑 0.4）+ 结果页可切换关键词 + 全量入口文件
 5 结果页已自动打开（--open）→ 直接在页面里看 / 继续追问
+6 补 token：读账号 Token Plan 用量增量 → 写 usage.json → --render 刷新页面（不重跑检索）
 ```
 
 ## 其它结果查看入口
