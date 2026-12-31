@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -58,6 +58,7 @@ let SOURCES_FILE = null;
 let SOURCES_DOC = null;
 let SOURCES_DROP = null;
 let CONCLUSION_FILE = null;
+let DICT_FILE = null;
 let OUT_DIR = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -76,6 +77,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--sources-doc') SOURCES_DOC = v;
     else if (a === '--sources-drop') SOURCES_DROP = v;
     else if (a === '--conclusion') CONCLUSION_FILE = v;
+    else if (a === '--dict-file') DICT_FILE = v;
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -93,7 +95,7 @@ const AUDIT = FLAGS.has('--audit');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 skill-scan/1.0';
 
 /* 运行消耗统计：请求数 / 缓存命中 / 翻译调用 / 分阶段耗时 */
-const STATS = { requests: 0, failures: 0, cacheHits: 0, cacheMiss: 0, translations: 0, retries: 0 };
+const STATS = { requests: 0, failures: 0, cacheHits: 0, cacheMiss: 0, translations: 0, retries: 0, translationFailures: 0, translationFallback: 0, translationQuota: false, translationNote: '' };
 const TIMINGS = [];
 const mark = (stage, ms) => { TIMINGS.push({ stage, ms: Math.round(ms) }); };
 const fmtMs = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒` : `${(ms / 1000).toFixed(1)} 秒`);
@@ -189,8 +191,23 @@ function usageSnapshot(totalMs, tokens) {
     cacheHits: STATS.cacheHits,
     cacheMiss: STATS.cacheMiss,
     translations: STATS.translations,
+    translationFailures: STATS.translationFailures,
+    translationFallback: STATS.translationFallback,
+    translationQuota: STATS.translationQuota,
+    translationNote: STATS.translationNote,
     tokens: tokens || null,
   };
+}
+
+/** 翻译状态：说明中文描述是怎么来的、哪些没译出来 */
+function translationText(u) {
+  if (!u) return '未记录';
+  const bits = [`翻译调用 ${u.translations || 0} 次`];
+  if (u.translationFallback) bits.push(`备用源成功 ${u.translationFallback} 次`);
+  if (u.translationFailures) bits.push(`失败 ${u.translationFailures} 条（保持英文原文）`);
+  if (u.translationQuota) bits.push(u.translationNote || 'MyMemory 今日免费额度已用尽');
+  bits.push('中文描述来自 MyMemory / Google gtx，译好后缓存在本地词典，重跑不再重复请求');
+  return bits.join('；');
 }
 
 function tokenText(t) {
@@ -715,6 +732,30 @@ function lifecycleOf(d) {
   if (streak >= 2) return { state: '疑似失效', cls: 'warn', hint: `连续 ${streak} 轮探活失败` };
   if (d.flapping) return { state: '不稳定', cls: 'warn', hint: '时好时坏，最近几轮结果不一致' };
   return { state: '正常', cls: 'good', hint: '' };
+}
+
+/** 合并手工译文到本地词典（{"英文原文": "中文译文", ...}） */
+function mergeDict(file) {
+  let pairs;
+  try {
+    pairs = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    console.error(`词典文件读不了：${file}（${e.message}）`);
+    process.exit(1);
+  }
+  const list = Array.isArray(pairs) ? pairs : Object.entries(pairs || {}).map(([en, zh]) => ({ en, zh }));
+  const d = zhDict();
+  let added = 0;
+  for (const it of list) {
+    const en = String(it.en ?? it.source ?? it[0] ?? '').trim();
+    const zh = String(it.zh ?? it.target ?? it[1] ?? '').trim();
+    if (!en || !zh) continue;
+    if (!d[en]) { d[en] = zh; added++; }
+  }
+  zhDictSave();
+  console.log(`已合并 ${list.length} 条译文到本地词典（新增 ${added}，词典共 ${Object.keys(d).length} 条）`);
+  console.log(`词典位置：${cachePath('zh-dict.json')}`);
+  console.log('提示：之后跑检索会自动用这些译文；页面渲染时也会回查词典。');
 }
 
 /** 退出机制：把一个源从 registry 与候选清单里一起删掉（否则下一轮又被登记回来） */
@@ -1882,13 +1923,28 @@ function zhDictSave() {
 }
 const hasCJK = (s) => /[\u4e00-\u9fff]/.test(String(s || ''));
 
+/** 取中文描述：优先已存的译文 → 本地词典 → 在线翻译 */
+function zhOf(desc, existing) {
+  if (existing && hasCJK(existing)) return existing;
+  const raw = String(desc || '');
+  const t = raw.trim();
+  if (!t) return '';
+  if (hasCJK(t)) return t;            // 原文本来就是中文，直接用
+  const d = zhDict();
+  // 词典键可能是原始串（带尾部空格）也可能是 trim 过的，两种都试
+  return d[raw] || d[t] || '';
+}
+
+/** 在线翻译：MyMemory 为主，Google gtx 为备；两者都失败时记下原因，不静默吞掉 */
 async function translateToZh(text) {
   const t = String(text || '').trim();
   if (!t || hasCJK(t)) return '';
   const d = zhDict();
   if (d[t]) return d[t];
+  STATS.translations += 1;
+
+  // 主：MyMemory（免鉴权，有每日免费额度）
   try {
-    STATS.translations += 1;
     const r = await getJSON(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(t)}&langpair=en|zh-CN`, { timeout: 15000 });
     const q = r && r.responseData && r.responseData.translatedText;
     if (typeof q === 'string' && hasCJK(q) && !/MYMEMORY WARNING/i.test(q)) {
@@ -1896,7 +1952,27 @@ async function translateToZh(text) {
       zhDictSave();
       return d[t];
     }
-  } catch { /* ignore */ }
+    if (/MYMEMORY WARNING|QUOTA/i.test(String(q || '')) || r.responseStatus === 429) {
+      STATS.translationQuota = true;
+      STATS.translationNote = 'MyMemory 今日免费翻译额度已用尽';
+    }
+  } catch (e) {
+    STATS.translationFailures += 1;
+  }
+
+  // 备：Google gtx（部分网络不通，失败就跳过）
+  try {
+    const r2 = await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(t.slice(0, 900))}`, { timeout: 12000 });
+    const arr = Array.isArray(r2) && Array.isArray(r2[0]) ? r2[0].map((x) => (x && x[0]) || '').join('') : '';
+    if (arr && hasCJK(arr)) {
+      d[t] = arr.replace(/\s+/g, ' ').trim();
+      zhDictSave();
+      STATS.translationFallback += 1;
+      return d[t];
+    }
+  } catch { /* 备用源不可达就算了 */ }
+
+  STATS.translationFailures += 1;
   return '';
 }
 
@@ -1951,7 +2027,7 @@ function renderReputation(rows, keyword) {
   const top10 = sorted.slice(0, 10);
   top10.forEach((r, i) => {
     L.push(`\n**${i + 1}. ${r.name}** — 综合 ${r.combined}（安全 ${r.securityScore} · 口碑 ${r.reputationScore}）`);
-    L.push(`- 功能：${clip(r.descZh || r.desc, 200)}`);
+    L.push(`- 功能：${clip(zhOf(r.desc, r.descZh) || r.desc, 200)}`);
     L.push(`- 安全：${r.securityReasons.join('；')}`);
     L.push(`- 口碑：${repSignals(r.reputation)}`);
     L.push(`- 来源：${r.tier || '—'} · ${r.link || ''}`);
@@ -1966,7 +2042,7 @@ function renderReputation(rows, keyword) {
   L.push('\n| 排名 | 技能 | 功能 | 综合分 | 安全分 | 口碑分 | 口碑信号 |');
   L.push('|------|------|------|--------|--------|--------|----------|');
   sorted.forEach((r, i) => {
-    L.push(`| ${i + 1} | [${r.name}](${r.link || '#'}) | ${clip(r.descZh || r.desc, 80).replace(/\|/g, '/')} | ${r.combined} | ${r.securityScore} | ${r.reputationScore} | ${repSignals(r.reputation)} |`);
+    L.push(`| ${i + 1} | [${r.name}](${r.link || '#'}) | ${clip(zhOf(r.desc, r.descZh) || r.desc, 80).replace(/\|/g, '/')} | ${r.combined} | ${r.securityScore} | ${r.reputationScore} | ${repSignals(r.reputation)} |`);
   });
   if (pending.length) {
     L.push(`\n### 待补安全评分（${pending.length} 条）`);
@@ -1974,7 +2050,7 @@ function renderReputation(rows, keyword) {
     L.push('| 技能 | 功能 | 口碑分 | 口碑信号 |');
     L.push('|------|------|--------|----------|');
     for (const r of pending.sort((a, b) => b.reputationScore - a.reputationScore)) {
-      L.push(`| [${r.name}](${r.link || '#'}) | ${clip(r.descZh || r.desc, 80).replace(/\|/g, '/')} | ${r.reputationScore} | ${repSignals(r.reputation)} |`);
+      L.push(`| [${r.name}](${r.link || '#'}) | ${clip(zhOf(r.desc, r.descZh) || r.desc, 80).replace(/\|/g, '/')} | ${r.reputationScore} | ${repSignals(r.reputation)} |`);
     }
   }
   return L.join('\n');
@@ -1982,7 +2058,7 @@ function renderReputation(rows, keyword) {
 
 function serialiseReputation(rows) {
   return rows.map((r) => ({
-    name: r.name, owner: r.owner, repo: r.repo, tier: r.tier, link: r.link, installs: r.installs, desc: r.desc || '', descZh: r.descZh || '',
+    name: r.name, owner: r.owner, repo: r.repo, tier: r.tier, link: r.link, installs: r.installs, desc: r.desc || '', descZh: zhOf(r.desc, r.descZh),
     securityScore: r.securityScore, grade: r.grade, reputationScore: r.reputationScore,
     combined: r.combined, providers: r.providers || {}, reputation: r.reputation, securityReasons: r.securityReasons,
   }));
@@ -2220,7 +2296,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
       <div class="rank">${String(i + 1).padStart(2, '0')}<span>#${i + 1}</span></div>
       <div>
         <a class="name" href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a><span class="repo">${htmlEsc(r.repo || r.owner || '')}</span>
-        <p class="d">${htmlEsc(r.descZh || r.desc || '')}</p>
+        <p class="d">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</p>
         <div class="tags">${chips(r)}</div>
         <div class="links"><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">skills.sh</a>${r.repo ? `<a href="https://github.com/${htmlEsc(r.repo)}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</div>
       </div>
@@ -2232,13 +2308,13 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
   const restRows = rest.map((r, i) => `<tr>
       <td class="n">${i + 11}</td>
       <td><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a><div class="small">${htmlEsc(r.repo || r.owner || '')}</div></td>
-      <td class="small">${htmlEsc(r.descZh || r.desc || '')}</td>
+      <td class="small">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</td>
       <td class="n">${r.combined}</td><td class="n">${r.securityScore}</td><td class="n">${r.reputationScore}</td>
     </tr>`).join('');
 
   const pendingRows = pending.map((r) => `<tr>
       <td><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a></td>
-      <td class="small">${htmlEsc(r.descZh || r.desc || '')}</td>
+      <td class="small">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</td>
       <td class="n">${r.reputationScore}</td>
       <td class="small">${htmlEsc((r.reputation && r.reputation.clawhub) ? `ClawHub ${r.reputation.clawhub.stars}★ · ${r.reputation.clawhub.installs} 次安装` : '')}</td>
     </tr>`).join('');
@@ -2257,7 +2333,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
         <td><span class="tag">${htmlEsc(i.tier || '—')}</span></td>
         <td class="n">${i.installs || '—'}</td>
         <td class="n">${i.combined === null ? '—' : i.combined}</td>
-        <td class="small">${htmlEsc(i.rep ? (i.rep.descZh || i.rep.desc || '') : (i.desc || ''))}</td>
+        <td class="small">${htmlEsc(i.rep ? (zhOf(i.rep.desc, i.rep.descZh) || i.rep.desc || '') : (zhOf(i.desc) || i.desc || ''))}</td>
       </tr>`).join('');
     const searchCmd = `node skill-scan.mjs "${g.label}" --audit --md scan-${g.id}.md --json scan-${g.id}.json --html 推荐-${g.id}.html`;
     return `<div class="kwview" data-g="${htmlEsc(g.id)}"${g.best ? '' : ' hidden'}>
@@ -2381,6 +2457,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
       <div class="card"><h4>总耗时</h4><p>${usage.partial ? '未记录（重渲染）' : `${htmlEsc(fmtMs(usage.totalMs))}（${(usage.totalMs / 1000).toFixed(1)} 秒）`}</p></div>
       <div class="card"><h4>网络与缓存</h4><p>${usage.partial ? '未记录（重渲染）' : `${usage.requests} 次请求${usage.failures ? `，${usage.failures} 次失败` : '，无失败'}；缓存命中 ${usage.cacheHits} 次 / 未命中 ${usage.cacheMiss} 次；翻译调用 ${usage.translations} 次。`}</p></div>
       <div class="card"><h4>模型 token</h4><p>${tokenText(usage.tokens)}</p></div>
+      <div class="card"><h4>描述翻译</h4><p>${usage.partial ? '未记录（重渲染）' : translationText(usage)}</p></div>
     </div>
     ${(usage.stages || []).length ? `<table>
       <thead><tr><th>阶段</th><th class="n">耗时</th></tr></thead>
@@ -2740,6 +2817,7 @@ function writeStructuredOutput(opts) {
   const {
     dir, groups, analysisGroups = [], all = [], curated, auditRows, reputationRows,
     freshRows = null, usage = null, docPath = '', cmd = '', requirement = '', core = [], keywordDoc = '', mergedHtml = '', conclusion = null,
+    browserResults = [], mergedKeyword = '',
   } = opts;
   mkdirSync(dir, { recursive: true });
   const written = [];
@@ -2771,6 +2849,18 @@ function writeStructuredOutput(opts) {
     const p = join(dir, '推荐页.html');
     writeFileSync(p, mergedHtml);
     written.push(p);
+  }
+
+  /* 根目录的合并版扫描结果.md：--render 也能刷新（含结论与中文译文） */
+  if (all.length) {
+    let M = renderMarkdown(all, browserResults);
+    if (conclusion && conclusion.md) M = `## 结论（模型综合判断）\n\n${conclusion.md}\n\n` + M;
+    M += renderCurate(curated, mergedKeyword || requirement || '');
+    if ((auditRows || []).length) M += renderAudit(auditRows);
+    if ((reputationRows || []).length) M += renderReputation(reputationRows, mergedKeyword || requirement || '');
+    const mp = join(dir, '扫描结果.md');
+    writeFileSync(mp, M);
+    written.push(mp);
   }
 
   for (const g of groups) {
@@ -2873,6 +2963,7 @@ const SOURCES = {
 
 async function main() {
   if (RENDER_FROM) return renderOnly();
+  if (DICT_FILE) return mergeDict(DICT_FILE);
   if (SOURCES_DROP) return dropSource(SOURCES_DROP);
   if (FLAGS.has('--sources-prune')) return pruneSources();
   if (SOURCES_FILE) return registerSources(SOURCES_FILE, SOURCES_DOC, POS[0] || 'upwork');
@@ -3104,6 +3195,7 @@ function renderOnly() {
       freshRows, usage,
       docPath, cmd: '', requirement: (kwinfo && kwinfo.requirement) || '',
       core: (kwinfo && kwinfo.core) || [], keywordDoc, conclusion,
+      browserResults: Array.isArray(data.browser) ? data.browser : [], mergedKeyword: (kwinfo && kwinfo.bestLabel) || '',
       mergedHtml: HTML_OUT && existsSync(HTML_OUT) ? readFileSync(HTML_OUT, 'utf8') : '',
     });
     console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
@@ -3346,6 +3438,7 @@ async function mainKw() {
       all, curated, auditRows, reputationRows,
       freshRows, usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
       docPath, cmd: docCmd, requirement: kw.requirement, core: kw.core, keywordDoc, conclusion,
+      browserResults, mergedKeyword: best.label,
       mergedHtml: HTML_OUT && reputationRows ? readFileSync(HTML_OUT, 'utf8') : '',
     });
     console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);

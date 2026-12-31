@@ -101,6 +101,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
 - `--usage <file>`：传入本次运行的 token 用量 JSON（`{"total":123,"input":80,"output":43,"model":"...","source":"..."}`），页面的「本次运行消耗」会显示它；
 - `--render <scan.json>`：不重新检索，直接用已有 JSON 重渲染结果页（事后补 token 用量、事后补结论时用，避免重跑一遍）；
+- `--dict-file <file>`：把手工译文（`{"英文原文": "中文译文"}`）合并进本地词典，翻译额度用尽时用它补齐；
 - `--conclusion <file>`：**把你的结论写进结果页**（markdown 文件，渲染成页面顶部「结论」区块，每个关键词的独立页也会带上）。第 4 步的综合判断必须落成这个文件，不能只写在聊天里。
 - `--out-dir <目录>`：**结构化输出**——同一个关键词的产物放一个文件夹，每个关键词各存一份（`索引.md` / `关键词清单.md` / `推荐页.html` 总览 + 每个关键词一个子文件夹，含它自己的 `关键词.md`·`推荐页.html`·`扫描结果.md`·`结果.json`）。配 `--render` 可以不重新检索就重组目录。
 - `--fresh-days <n>`：数据源新鲜度阈值（默认 7 天）。超过阈值的本地快照会在检索前自动重新拉取；
@@ -230,7 +231,12 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 ## 边界与注意
 
 - **不要安装软件**：LobeHub CLI、SkillHub CN CLI 都要注册或 `curl|bash`，一律跳过。
-- **功能描述非中文时**脚本会自动翻译：先查 `~/.cache/skill-scan/zh-dict.json`，再试 MyMemory，失败保留原文；译文明显不通时手动写入词典后重跑。
+- **功能描述非中文时**脚本会自动翻译：先查本地词典 `~/.cache/skill-scan/zh-dict.json`，再试 MyMemory（主）与 Google gtx（备），译好后缓存进词典、重跑不再请求。**MyMemory 每日免费额度有限，用尽时页面「本次运行消耗 → 描述翻译」会如实标注**；这时由模型把译文写进词典再重渲染：
+  ```bash
+  node scripts/skill-scan.mjs --dict-file 我的译文.json   # {"英文原文": "中文译文"}
+  node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --conclusion 结论.md --open
+  ```
+  不要因为翻译失败就把英文描述直接留给用户——描述是推荐页上最该有中文的部分。
 - **GitHub API 未认证 60 次/小时**：仓库信息、目录树、SKILL.md 描述都有 12–24 小时缓存；限流时先用 `--no-browser` 或等重置，不要绕过限流。
 - **不下载源码做自评**：没有第三方安全分的技能标「需自检」即可，除非用户明确要求按 `references/security-audit.md` 第 5/6 节手工审查。
 - 脚本对 skills.sh 审计结果按 `source/slug` 建索引，同名技能跨仓库不会串台；评分与页面不符时先怀疑缓存（`~/.cache/skill-scan/`）。
