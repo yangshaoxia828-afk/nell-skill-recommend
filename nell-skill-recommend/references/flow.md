@@ -32,7 +32,7 @@
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html --open
+  --audit --md scan.md --json scan.json --html 推荐页.html --out-dir 结果目录 --open
 ```
 
 单关键词的旧写法仍然可用：
@@ -69,6 +69,8 @@ bash scripts/run.sh <kw...> --audit --md scan-<kw>.md --json scan-<kw>.json --ht
 | 安全评测逐条理由 | `scan.md` 的「安全评测」段 |
 | 待补安全评分清单 | `scan.md` 的「人工评价与综合推荐」段末尾 |
 | 可视化页面（带关键词切换器） | `推荐页.html` |
+| 某个关键词单独的一份结果 | `--out-dir` 生成的 `<结果目录>/<关键词>/`（`推荐页.html`·`扫描结果.md`·`结果.json`·`关键词.md`） |
+| 结果目录一览 | `--out-dir` 生成的 `索引.md` |
 | 换一组关键词重搜 | 结果页每组自带命令，或 `node scripts/skill-scan.mjs "<关键词>" --audit --html 结果.html` |
 | 重跑 | `node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --audit --curate` |
 

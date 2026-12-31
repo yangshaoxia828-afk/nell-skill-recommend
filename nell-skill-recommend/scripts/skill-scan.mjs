@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -56,6 +56,7 @@ let RENDER_FROM = null;
 let FRESH_DAYS = 7;
 let SOURCES_FILE = null;
 let SOURCES_DOC = null;
+let OUT_DIR = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -71,6 +72,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--fresh-days') FRESH_DAYS = Number.isFinite(Number(v)) ? Math.max(1, Number(v)) : 7;
     else if (a === '--sources') SOURCES_FILE = v;
     else if (a === '--sources-doc') SOURCES_DOC = v;
+    else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -1233,7 +1235,7 @@ function renderCurate(cur, keyword) {
   table('补强 · skills.sh 三评全绿', tiers.secondary,
     ['技能', '仓库', '安装量', 'Gen / Socket / Snyk'], [link, owner, inst, triple]);
   table('需自审 · 无评级', tiers.review,
-    ['技能', '来源', '安装量'], [link, (it) => [...it.srcs].join(' + '), inst]);
+    ['技能', '来源', '安装量'], [link, (it) => [...(it.srcs || it.sources || [])].join(' + '), inst]);
   table('不推荐首装 · Caution', tiers.caution,
     ['技能', '发布者', '安装量', '判定'], [link, owner, inst, ks]);
   table('已剔除 · 高危', tiers.high,
@@ -1883,8 +1885,8 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
 
   const kwSection = kwInfo ? `<section id="keywords">
       <div class="sec-head"><h2>搜索关键词</h2><span class="n">${kwGroups.length} 组 · 清单文档 ${htmlEsc(kwInfo.docPath || '')}</span></div>
-      <div class="kwbar">${kwChips}</div>
-      <p class="kwmeta">点上面的关键词可切换结果：每个关键词都单独搜过，切换后显示该组自己的命中与评分。</p>
+      ${kwGroups.length > 1 ? `<div class="kwbar">${kwChips}</div>
+      <p class="kwmeta">点上面的关键词可切换结果：每个关键词都单独搜过，切换后显示该组自己的命中与评分。</p>` : `<p class="kwmeta">本页只含一组关键词「${htmlEsc((kwGroups[0] || {}).label || '')}」的结果${kwGroups[0] ? `（${kwGroups[0].hits} 条命中 · ${kwGroups[0].scored} 条有第三方评分）` : ''}。</p>`}
       ${regenPanel}
     </section>
     ` : '';
@@ -2096,7 +2098,7 @@ function serialiseCurate(cur) {
   const enc = (e) => ({
     name: e.name, owner: e.owner, installs: e.installs, link: e.link,
     gen: e.gen, socket: e.socket, snyk: e.snyk, ksScore: e.ksScore, verdict: e.verdict,
-    sources: [...e.srcs],
+    sources: e.srcs ? [...e.srcs] : (e.sources || []),
   });
   const tiers = {};
   for (const [k, v] of Object.entries(cur.tiers)) tiers[k] = v.map(enc);
@@ -2288,6 +2290,159 @@ function renderKeywordDoc(kw, analysis, extra = {}) {
   return L.join('\n');
 }
 
+/* ───────────────────────── 结构化输出（按关键词分文件夹） ───────────────────────── */
+
+/** 文件夹名：保留中英文，其余压成短横线 */
+const slugify = (s) => String(s || '').trim().toLowerCase()
+  .replace(/[^a-z0-9一-鿿]+/g, '-')
+  .replace(/^-+|-+$/g, '')
+  .slice(0, 40) || 'keyword';
+
+/** 同一技能在不同源里的对齐键 */
+const entryKey = (e) => `${String(e.owner || '').toLowerCase()}/${String(e.name || '').toLowerCase()}`;
+
+/** 按键集合裁剪分档结果 */
+function curateSubset(curated, keys) {
+  const src = (curated && curated.tiers) || {};
+  const tiers = {};
+  for (const k of Object.keys(src)) tiers[k] = (src[k] || []).filter((e) => keys.has(entryKey(e)));
+  const br = (curated && curated.browser) || {};
+  const kept = (br.kept || []).filter((e) => keys.has(entryKey(e)));
+  return { tiers, browser: { kept, noise: br.noise || 0, noiseGroups: br.noiseGroups || [] } };
+}
+
+/**
+ * 按关键词分组，把结果写成一个文件夹结构（同一个关键词的产物放一个文件夹）：
+ *   <dir>/关键词清单.md
+ *   <dir>/推荐页.html                    总览（带关键词切换器）
+ *   <dir>/<关键词>/关键词.md
+ *   <dir>/<关键词>/推荐页.html
+ *   <dir>/<关键词>/扫描结果.md
+ *   <dir>/<关键词>/结果.json
+ */
+function writeStructuredOutput(opts) {
+  const {
+    dir, groups, analysisGroups = [], all = [], curated, auditRows, reputationRows,
+    freshRows = null, usage = null, docPath = '', cmd = '', requirement = '', core = [], keywordDoc = '', mergedHtml = '',
+  } = opts;
+  mkdirSync(dir, { recursive: true });
+  const written = [];
+  const docRef = join(dir, '关键词清单.md');
+
+  if (keywordDoc) {
+    const p = join(dir, '关键词清单.md');
+    writeFileSync(p, keywordDoc);
+    written.push(p);
+  }
+
+  /* 索引.md：一眼看清每个关键词文件夹里有什么 */
+  const idx = [];
+  idx.push('# 结果索引');
+  idx.push(`\n生成时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC　关键词组数：${groups.length}`);
+  if (requirement) idx.push(`\n需求：${requirement}`);
+  idx.push('\n| 文件夹 | 关键词 | 命中 | 有第三方评分 | 里面有什么 |');
+  idx.push('|--------|--------|------|--------------|-----------|');
+  for (const g of groups) {
+    idx.push(`| \`${slugify(g.label)}/\` | ${g.label} | ${g.hits || 0} | ${g.scored || 0} | 关键词.md · 推荐页.html · 扫描结果.md · 结果.json |`);
+  }
+  idx.push('\n> 每个文件夹是一组关键词的完整结果：推荐页.html 可直接用浏览器打开，扫描结果.md 是文本版，结果.json 是结构化数据。');
+  idx.push('> 根目录的 `推荐页.html` 是总览页（带关键词切换器），`关键词清单.md` 是全部组的分析与命中统计。');
+  const idxPath = join(dir, '索引.md');
+  writeFileSync(idxPath, idx.join('\n'));
+  written.push(idxPath);
+
+  if (mergedHtml) {
+    const p = join(dir, '推荐页.html');
+    writeFileSync(p, mergedHtml);
+    written.push(p);
+  }
+
+  for (const g of groups) {
+    const keys = new Set((g.items || []).map(entryKey));
+    const gCurated = curateSubset(curated, keys);
+    const gAudit = (auditRows || []).filter((r) => keys.has(entryKey(r)));
+    const gRep = (reputationRows || []).filter((r) => keys.has(entryKey(r)));
+    const gSources = all.filter((s) => s.groupId === g.id);
+    const gAnalysis = analysisGroups.find((a) => a.id === g.id) || null;
+
+    const folder = join(dir, slugify(g.label));
+    mkdirSync(folder, { recursive: true });
+
+    /* 关键词.md：这组关键词、分析与命中 */
+    const K = [];
+    K.push(`# ${g.label}`);
+    K.push(`\n组：${g.id}${g.best ? '（最优组）' : ''}`);
+    if (requirement) K.push(`\n需求：${requirement}`);
+    if (core && core.length) K.push(`\n需求核心词：${core.join('、')}`);
+    if (gAnalysis) {
+      K.push(`\n补充词：${(gAnalysis.terms || []).join(' / ') || '—'}`);
+      K.push(`\n分析分：${gAnalysis.finalScore}`);
+      if (gAnalysis.note) K.push(`\n补充说明：${gAnalysis.note}`);
+      if ((gAnalysis.reasons || []).length) K.push(`\n分析理由：\n${gAnalysis.reasons.map((r) => `- ${r}`).join('\n')}`);
+    }
+    K.push(`\n命中：${g.hits || 0} 条　有第三方评分：${g.scored || 0} 条`);
+    if (gSources.length) {
+      K.push('\n## 各数据源命中\n');
+      K.push('| 数据源 | 命中 | 说明 |');
+      K.push('|--------|------|------|');
+      for (const s of gSources) K.push(`| ${s.source} | ${(s.items || []).length} | ${(s.note || '').replace(/\|/g, '/')} |`);
+    }
+    K.push(`\n## 复现命令\n\n\`\`\`bash\n${cmd || `node skill-scan.mjs "${g.label}" --audit --out-dir ${folder}`}\n\`\`\``);
+    const kPath = join(folder, '关键词.md');
+    writeFileSync(kPath, K.join('\n'));
+    written.push(kPath);
+
+    /* 推荐页.html：这组关键词的独立结果页 */
+    {
+      const gView = { ...g, best: true };
+      const html = renderHtmlReputation(gRep, gCurated, g.label, {
+        requirement, core, docPath: docRef, bestId: g.id, groups: [gView], cmd,
+      }, usage, freshRows, sourcesInfo());
+      const hPath = join(folder, '推荐页.html');
+      writeFileSync(hPath, html);
+      written.push(hPath);
+    }
+
+    /* 扫描结果.md */
+    const M = [];
+    M.push(`# Skill 搜索结果 · ${g.label}`);
+    M.push(`\n关键词：${g.label}　生成时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC`);
+    if (requirement) M.push(`\n需求：${requirement}`);
+    M.push(`\n命中：${g.hits || 0} 条　有第三方评分：${g.scored || 0} 条`);
+    M.push(renderCurate(gCurated, g.label));
+    if (gAudit.length) M.push(renderAudit(gAudit));
+    if (gRep.length) M.push(renderReputation(gRep, g.label));
+    const mPath = join(folder, '扫描结果.md');
+    writeFileSync(mPath, M.join('\n'));
+    written.push(mPath);
+
+    /* 结果.json */
+    const jPath = join(folder, '结果.json');
+    writeFileSync(jPath, JSON.stringify({
+      keywords: {
+        requirement, core, doc: docRef, best: g.id, bestLabel: g.label,
+        groups: gAnalysis ? [gAnalysis] : [],
+        views: [{
+          id: g.id, label: g.label, best: true, hits: g.hits || 0, scored: g.scored || 0,
+          items: (g.items || []).map((i) => ({
+            name: i.name, owner: i.owner, repo: i.repo, link: i.link, installs: i.installs,
+            tier: i.tier, desc: i.desc,
+            combined: i.combined, securityScore: i.securityScore, reputationScore: i.reputationScore,
+          })),
+        }],
+      },
+      keywords_searched: gSources.map((s) => ({ keyword: s.keyword, groupId: s.groupId, source: s.source, count: (s.items || []).length, note: s.note || '' })),
+      usage, freshness: (freshRows || []).map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
+      source_registry: sourcesInfo(),
+      curated: serialiseCurate(gCurated),
+      ...(gAudit.length ? { audit: serialiseAudit(gAudit) } : {}),
+      ...(gRep.length ? { reputation: serialiseReputation(gRep) } : {}),
+    }, null, 2));
+    written.push(jPath);
+  }
+  return written;
+}
+
 /* ───────────────────────── 主流程 ───────────────────────── */
 
 const SOURCES = {
@@ -2404,14 +2559,38 @@ async function main() {
       }
     }
   }
+  if (OUT_DIR) {
+    const items = (reputationRows || []).map((r) => ({
+      name: r.name, owner: r.owner, repo: r.repo, link: r.link, installs: r.installs,
+      tier: r.tier, desc: r.desc || '', rep: r, combined: r.combined,
+      securityScore: r.securityScore, reputationScore: r.reputationScore,
+    }));
+    const groups = [{
+      id: 'g1', label: KEYWORDS[0], note: '', score: 0, reasons: [], best: true,
+      hits: items.length, scored: items.filter((i) => i.combined !== null && i.combined !== undefined).length, items,
+    }];
+    const written = writeStructuredOutput({
+      dir: OUT_DIR,
+      groups,
+      analysisGroups: [{ id: 'g1', label: KEYWORDS[0], terms: KEYWORDS, note: '', finalScore: 0, reasons: [], tokens: [] }],
+      all: all.map((s) => ({ ...s, groupId: 'g1' })),
+      curated, auditRows, reputationRows,
+      freshRows, usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+      docPath: '', cmd: `node skill-scan.mjs "${KEYWORDS[0]}" --audit --out-dir ${OUT_DIR}`,
+      requirement: KEYWORDS[0], core: [],
+      keywordDoc: `# 关键词清单\n\n关键词：${KEYWORDS[0]}\n\n单关键词模式，没有多组分析。\n`,
+    });
+    console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
+    for (const p of written) console.error(`  · ${p}`);
+  }
 }
 
 /* ───────────────────────── 多关键词主流程 ───────────────────────── */
 
 /** 从已有 JSON 重渲染结果页（不重新检索；用于事后补上 token 用量再刷新页面） */
 function renderOnly() {
-  if (!HTML_OUT) {
-    console.error('--render 需要配合 --html <file>：node skill-scan.mjs --render scan.json --html 结果.html [--usage usage.json]');
+  if (!HTML_OUT && !OUT_DIR) {
+    console.error('--render 需要配合 --html <file> 或 --out-dir <目录>：node skill-scan.mjs --render scan.json --html 结果.html [--usage usage.json]');
     process.exit(1);
   }
   let data;
@@ -2462,10 +2641,49 @@ function renderOnly() {
 
   const keyword = (kwinfo && kwinfo.bestLabel) || (Array.isArray(data.keywords) ? data.keywords.join(' / ') : '');
   const freshRows = Array.isArray(data.freshness) ? data.freshness : null;
-  writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage, freshRows, sourcesInfo()));
-  console.error(`HTML 已重渲染 ${HTML_OUT}（来自 ${RENDER_FROM}，未重新检索）`);
-  if (FLAGS.has('--open')) {
-    console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
+  if (HTML_OUT) {
+    try { mkdirSync(dirname(resolve(HTML_OUT)), { recursive: true }); } catch { /* 目录建不了就报错 */ }
+    writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage, freshRows, sourcesInfo()));
+    console.error(`HTML 已重渲染 ${HTML_OUT}（来自 ${RENDER_FROM}，未重新检索）`);
+    if (FLAGS.has('--open')) {
+      console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
+    }
+  }
+
+  /* 结构化输出：从 JSON 重建每个关键词的独立结果 */
+  if (OUT_DIR) {
+    const fullCurated = { tiers: (((data.curated || {}).tiers) || {}), browser: (data.curated || {}).browser || { kept: [], noise: 0, noiseGroups: [] } };
+    const groups = (kwInfo ? kwInfo.groups : []).map((g) => ({
+      id: g.id, label: g.label, note: g.note, score: g.score, reasons: g.reasons,
+      best: !!g.best, hits: g.hits || 0, scored: g.scored || 0, items: g.items || [],
+    }));
+    const docPath = (kwinfo && kwinfo.doc) || '';
+    let keywordDoc = '';
+    try { if (docPath && existsSync(docPath)) keywordDoc = readFileSync(docPath, 'utf8'); } catch { /* 清单不在就重建 */ }
+    if (!keywordDoc && kwinfo && Array.isArray(kwinfo.groups)) {
+      const ranked = [...kwinfo.groups].sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0));
+      const bestG = ranked.find((g) => g.id === kwinfo.best) || ranked[0] || { id: '', label: '', finalScore: 0, reasons: [] };
+      keywordDoc = renderKeywordDoc(
+        { requirement: kwinfo.requirement || '', core: kwinfo.core || [] },
+        { groups: kwinfo.groups, best: bestG, ranked },
+        { cmd: '', hits: (kwinfo.views || []).map((v) => ({ id: v.id, label: v.label, hits: v.hits || 0, scored: v.scored || 0 })), freshness: data.freshness || [] },
+      );
+    }
+    const written = writeStructuredOutput({
+      dir: OUT_DIR,
+      groups,
+      analysisGroups: (kwinfo && kwinfo.groups) || [],
+      all: Array.isArray(data.sources) ? data.sources : [],
+      curated: fullCurated,
+      auditRows: Array.isArray(data.audit) ? data.audit : [],
+      reputationRows: rows,
+      freshRows, usage,
+      docPath, cmd: '', requirement: (kwinfo && kwinfo.requirement) || '',
+      core: (kwinfo && kwinfo.core) || [], keywordDoc,
+      mergedHtml: HTML_OUT && existsSync(HTML_OUT) ? readFileSync(HTML_OUT, 'utf8') : '',
+    });
+    console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
+    for (const p of written) console.error(`  · ${p}`);
   }
 }
 
@@ -2622,12 +2840,14 @@ async function mainKw() {
   applySearchOutcome(freshRows, all, freshForced);
   printFreshness(freshRows, []);
   const docCmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
-    + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`;
-  writeFileSync(docPath, renderKeywordDoc(kw, analysis, {
+    + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`
+    + `${OUT_DIR ? ` --out-dir ${OUT_DIR}` : ''}`;
+  const keywordDoc = renderKeywordDoc(kw, analysis, {
     cmd: docCmd,
     hits: groupViews.map((v) => ({ id: v.id, label: v.label, hits: v.hits, scored: v.scored })),
     freshness: freshRows,
-  }));
+  });
+  writeFileSync(docPath, keywordDoc);
 
   // 8) 输出
   let md = `\n## 关键词清单　需求：${kw.requirement || '（未填写）'}\n\n`;
@@ -2679,15 +2899,29 @@ async function mainKw() {
     if (!reputationRows) {
       console.error('HTML 需要 --audit（会一起跑口碑与综合推荐）');
     } else {
-      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, best.label, {
+      const mergedHtml = renderHtmlReputation(reputationRows, curated, best.label, {
         requirement: kw.requirement, core: kw.core, docPath, bestId: best.id,
         groups: groupViews, cmd: docCmd,
-      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo()));
+      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo());
+      writeFileSync(HTML_OUT, mergedHtml);
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
       }
     }
+  }
+  if (OUT_DIR) {
+    const written = writeStructuredOutput({
+      dir: OUT_DIR,
+      groups: groupViews,
+      analysisGroups: analysis.groups,
+      all, curated, auditRows, reputationRows,
+      freshRows, usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+      docPath, cmd: docCmd, requirement: kw.requirement, core: kw.core, keywordDoc,
+      mergedHtml: HTML_OUT && reputationRows ? readFileSync(HTML_OUT, 'utf8') : '',
+    });
+    console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
+    for (const p of written) console.error(`  · ${p}`);
   }
 }
 

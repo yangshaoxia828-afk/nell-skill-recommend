@@ -92,7 +92,7 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 
 ```bash
 node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
-  --audit --md scan.md --json scan.json --html 推荐页.html --open
+  --audit --md scan.md --json scan.json --html 推荐页.html --out-dir 结果目录 --open
 ```
 
 - `--kw-file`：关键词组 JSON（走这条路径时每个组都单独搜一遍，结果页可切换）；
@@ -101,6 +101,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
 - `--usage <file>`：传入本次运行的 token 用量 JSON（`{"total":123,"input":80,"output":43,"model":"...","source":"..."}`），页面的「本次运行消耗」会显示它；
 - `--render <scan.json>`：不重新检索，直接用已有 JSON 重渲染结果页（事后补 token 用量时用，避免重跑一遍）；
+- `--out-dir <目录>`：**结构化输出**——同一个关键词的产物放一个文件夹，每个关键词各存一份（`索引.md` / `关键词清单.md` / `推荐页.html` 总览 + 每个关键词一个子文件夹，含它自己的 `关键词.md`·`推荐页.html`·`扫描结果.md`·`结果.json`）。配 `--render` 可以不重新检索就重组目录。
 - `--fresh-days <n>`：数据源新鲜度阈值（默认 7 天）。超过阈值的本地快照会在检索前自动重新拉取；
 - `--fresh-check`：只做新鲜度检查并输出表格，不检索（排查数据源用）；
 - `--sources <file>`：登记候选数据源并探活（发现步骤用，与检索互不影响）；

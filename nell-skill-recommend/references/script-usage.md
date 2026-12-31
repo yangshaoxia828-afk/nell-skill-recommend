@@ -34,6 +34,7 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--sources <file>` | 登记候选数据源（发现步骤用）：探活、判定取数方式、写进 registry |
 | `--sources-doc <file>` | 数据源清单文档输出路径 |
 | `--sources-check` | 只看已登记数据源与上次发现时间 |
+| `--out-dir <dir>` | **结构化输出**：按关键词分组写进一个目录（同一个关键词的产物放一个文件夹，见下节） |
 
 ### 数据源清单（registry）
 
@@ -81,6 +82,34 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 | `<kw>-curated.md` | 只含推荐分档 + 安全评测 + 综合推荐 | `--curate --md` |
 
 `reputation` 字段里每条含：`securityScore / grade / reasons / providers`（五家各自的判定）、`reputationScore`、`combined`、`desc`（原文）与 `descZh`（中文译文）。
+
+## 结构化输出（`--out-dir`）
+
+加了 `--out-dir <目录>` 后，**同一个关键词的产物放进同一个文件夹，每个关键词各存一份**：
+
+```
+<目录>/
+├── 索引.md            # 一览：每个关键词文件夹、命中数、里面有什么
+├── 关键词清单.md       # 全部组的分析（词数 / 核心词命中 / 重叠 / 分析分）与命中统计
+├── 推荐页.html         # 总览页（带关键词切换器，等同 --html 的内容）
+├── 扫描结果.md         # 合并版文本结果（等同 --md）
+├── 结果.json           # 合并版结构化数据（等同 --json）
+├── upwork proposal/    # ← 每个关键词一个文件夹，名字取关键词
+│   ├── 关键词.md       # 这组关键词、分析理由、各源命中数、复现命令
+│   ├── 推荐页.html     # 这组关键词的独立结果页（单页，无切换器）
+│   ├── 扫描结果.md     # 这组关键词的分档 / 安全评测 / 综合推荐
+│   └── 结果.json       # 这组关键词的结构化数据（只含该组）
+├── upwork job/
+└── …
+```
+
+要点：
+
+- 每组的推荐页是**独立页**：标题、TOP10、其余、待补安全评分都只属于这一组关键词，不会混别的组；
+- 每组的结果是按该组命中项从合并结果里裁出来的（审计与口碑数据共用一次拉取，不重复请求）；
+- 单独重跑某一组：`node scripts/skill-scan.mjs "upwork proposal" --audit --out-dir <目录>/upwork-proposal`；
+- 已经跑过一次、只想改目录结构：加 `--render <结果.json> --out-dir <目录>`，**不重新检索**；
+- 目录名由关键词生成（保留中英文，其余压成短横线），同一次运行里若两组关键词同名会互相覆盖，改关键词或改目录名即可。
 
 ## 数据源新鲜度检查（检索前自动跑）
 
