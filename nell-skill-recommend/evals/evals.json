@@ -18,6 +18,12 @@
       "prompt": "按安全分和口碑给 fiverr 相关的 skill 排个 TOP10，做成网页",
       "expected_output": "生成关键词组合（含 fiverr / freelance / gig 等）；跑 --audit --md --json --html；输出 TOP10 表与明细（含中文功能、GitHub 地址）并交付 html 文件；无第三方安全分的列进待补清单",
       "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "帮我找 upwork 接单相关的 skill，把关键词列出来，挑最合适的那个搜，结果页能换别的关键词再看",
+      "expected_output": "先写需求卡；生成 3–8 组关键词并写成 keywords.json（含 requirement / core / groups）；跑 --kw-file keywords.json --kw-doc keywords.md --audit --md --json --html；汇报关键词清单文档路径、被选中的组与分析理由；说明结果页顶部可切换关键词、每组带完整重搜命令、重新生成关键词需改文件后重跑",
+      "files": []
     }
   ]
 }

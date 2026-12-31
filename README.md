@@ -12,15 +12,17 @@ skill-recommend/                       ← 本仓库（GitHub 仓库根）
 └── nell-skill-recommend/              ← skill 包本体（官方 lint 针对这一层）
     ├── SKILL.md                       技能主文件（frontmatter + 四步流程）
     ├── .gitignore
+    ├── examples/
+    │   └── keywords.example.json      关键词组文件示例（多关键词模式）
     ├── references/
     │   ├── flow.md                    完整四步流程与产出物清单
     │   ├── scoring.md                 打分口径、硬规则、解读注意事项
     │   └── script-usage.md            命令、选项、产出文件、缓存与限流
     ├── scripts/
-    │   ├── skill-scan.mjs             多源搜索 + 分档 + 五家审计 + 口碑 + TOP10 + HTML
+    │   ├── skill-scan.mjs             多源搜索 + 关键词分析 + 分档 + 五家审计 + 口碑 + TOP10 + HTML
     │   └── run.sh                     定位并执行脚本的包装
     └── evals/
-        └── evals.json                 3 个触发用例（未跑过）
+        └── evals.json                 4 个触发用例（未跑过）
 ```
 
 ## 安装
@@ -45,12 +47,36 @@ cp -R nell-skill-recommend ~/.minimax/skills/
 
 ## 用法
 
+### 多关键词模式（推荐）
+
+先写关键词组文件，再交给脚本：脚本会分析每组关键词、选出最优组去搜，其余组也各搜一遍供结果页切换。
+
+```json
+{
+  "requirement": "找 upwork 接单相关的 skill",
+  "core": ["upwork"],
+  "groups": [
+    { "id": "g1", "label": "upwork proposal", "terms": ["upwork", "proposal"], "note": "提案生成" },
+    { "id": "g2", "label": "freelance", "terms": [], "note": "跨平台兜底" }
+  ]
+}
+```
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html
+```
+
+产出：`keywords.md`（关键词清单 + 分析理由 + 各组命中数）、`scan.md`、`scan.json`、`推荐页.html`（**顶部有关键词切换器**，可切换到其它组的结果，并有「用这组关键词完整重搜」的命令与「重新生成关键词」说明）。
+
+### 单关键词模式（旧写法，仍可用）
+
 ```bash
 bash scripts/run.sh upwork "upwork proposal" freelance --audit \
   --md scan-upwork.md --json scan-upwork.json --html upwork-综合推荐.html
 ```
 
-常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）。
+常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）、`--kw-file` / `--kw-doc` / `--kw-limit` / `--kw-candidates`。
 
 产出：`scan-<kw>.md`（全量）、`scan-<kw>.json`（结构化）、`<kw>-综合推荐.html`（可视化网页）。
 

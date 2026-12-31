@@ -1,0 +1,41 @@
+{
+  "requirement": "找 upwork 接单（自由职业者找单、提案、沟通跟进）相关的 skill",
+  "core": ["upwork"],
+  "groups": [
+    {
+      "id": "g1",
+      "label": "upwork proposal",
+      "terms": ["upwork", "proposal"],
+      "note": "提案撰写与生成，最贴近接单核心动作",
+      "score": 90
+    },
+    {
+      "id": "g2",
+      "label": "upwork",
+      "terms": [],
+      "note": "平台词本身，命中面最广但精度低",
+      "score": 50
+    },
+    {
+      "id": "g3",
+      "label": "freelance proposal",
+      "terms": ["freelance", "proposal"],
+      "note": "跨平台自由职业提案词，可补 upwork 之外的同类技能",
+      "score": 65
+    },
+    {
+      "id": "g4",
+      "label": "upwork job",
+      "terms": ["upwork", "job"],
+      "note": "找单与岗位抓取方向",
+      "score": 70
+    },
+    {
+      "id": "g5",
+      "label": "upwork bidding",
+      "terms": ["upwork", "bidding"],
+      "note": "投标决策与报价，命中数通常偏少",
+      "score": 60
+    }
+  ]
+}

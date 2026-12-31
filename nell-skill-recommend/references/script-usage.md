@@ -21,6 +21,38 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--json <file>` | 写入结构化 JSON |
 | `--md <file>` | 写入 Markdown |
 | `--html <file>` | 写入可视化网页（需同时加 `--audit`，否则只提示） |
+| `--kw-file <file>` | 关键词组 JSON（多关键词模式：逐组搜索、自动选最优组、结果页可切换） |
+| `--kw-doc <file>` | 关键词清单文档输出路径（默认与 `--kw-file` 同名 `.md`） |
+| `--kw-limit <n>` | 每组在结果页显示多少条命中（默认 12） |
+| `--kw-candidates <n>` | 送去审计的候选上限（默认 30，按安装量截取，控制 GitHub 限流风险） |
+| `--kw-plan` | 只做关键词分析并落清单文档，不搜索（试词、调口径用） |
+
+## 多关键词模式（`--kw-file`）
+
+关键词文件格式（也可参考包内 `examples/keywords.example.json`）：
+
+```json
+{
+  "requirement": "<需求一句话>",
+  "core": ["upwork"],
+  "groups": [
+    { "id": "g1", "label": "upwork proposal", "terms": ["upwork", "proposal"], "note": "<召回意图>" },
+    { "id": "g2", "label": "freelance", "terms": [], "note": "..." }
+  ]
+}
+```
+
+- 每一组单独跑一遍 API 层检索；**被选中（最优）的那组额外跑浏览器层**；
+- 分析口径（基础分 40）：命中需求核心词 +30 / 未命中 −10；词数 2 个 +20、3 个 +16、≥4 个 +8、1 个 +6（过宽）；需求原文里出现该词每个 +8（最多 +16）；泛化词（`ai`/`tool`/`best`/`generator` 等）每个 −12（最多 −24）；过窄词（≥18 字符或含数字）−15；与最相似其它组词重叠 −20×重叠率；比别的组更宽（自己的词是别的组的子集）−12；
+- `groups[].score` 是模型先验分（0–100），按 30% 权重并入最终分；几组静态分接近时用它拉开差距；
+- 审计与口碑对**合并后的候选集**只做一次，所以切换关键词时分数保持一致；
+- 关键词清单文档包含：需求、每组得分与理由、选中的组、备选组、各组实际命中数、复现命令；
+- 结果页（HTML）顶部有关键词切换器，切换即换一组结果；每组带「用这组关键词完整重搜」的命令；「重新生成关键词」面板说明要改关键词文件后重跑（静态页无法自己调用模型）。
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html
+```
 
 ## 产出文件（按关键词命名，例 `upwork`）
 

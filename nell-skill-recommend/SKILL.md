@@ -57,7 +57,7 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 - 假设（未问答默认）：<...>
 ```
 
-## 第 2 步：生成关键词组合
+## 第 2 步：生成关键词组合 → 存成清单文档 → 分析
 
 不要只搜一个词。用「核心词 × 场景词 × 同义词/平台别名」生成 **3–8 组**，并保留 1 个宽泛词兜底召回。
 
@@ -68,23 +68,51 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 | 同义词 / 平台别名 | 补漏 | `freelance`、`gig`、`contract` |
 | 宽泛词 | 找「热门但名字里没有」的 | `job` |
 
-输出一张表（# / 关键词 / 类型 / 目的 / 预期命中），命令里用空格分隔一次跑完。
+**先落成文件，再交给脚本分析。** 把关键词组写成 JSON（格式见 `examples/keywords.example.json`）：
+
+```json
+{
+  "requirement": "<需求一句话>",
+  "core": ["upwork"],
+  "groups": [
+    { "id": "g1", "label": "upwork proposal", "terms": ["upwork", "proposal"], "note": "<这组想召回什么>" },
+    { "id": "g2", "label": "freelance proposal", "terms": ["freelance", "proposal"], "note": "..." }
+  ]
+}
+```
+
+- `requirement`：需求原话，用于清单文档和结果页标题；
+- `core`：需求核心词，命中它的组在分析里加权；
+- `groups[].label`：真正拿去搜的关键词；`terms` 是补充词，参与分析打分；
+- `groups[].score`：可选，你对这组的先验判断（0–100），脚本按 30% 权重并入。
+
+脚本会**自动分析并选出最优组**：命中需求核心词、词数宽窄合适、泛化词少、组间不重复的组得分高，选中后用它跑完整搜索（含浏览器层）。清单文档（`--kw-doc`）里写明每组得分与理由。
 
 ## 第 3 步：跑脚本
 
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html
+```
+
+- `--kw-file`：关键词组 JSON（走这条路径时每个组都单独搜一遍，结果页可切换）；
+- `--kw-doc`：关键词清单文档输出路径（默认与 `--kw-file` 同名 `.md`）；
 - `--audit` 必加：没有它就没有分档、五家审计、口碑与综合推荐；
 - `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
 - 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
-- 多个关键词各自搜索一遍，耗时按关键词数线性增长。
+- 关键词组越多耗时越长；`--kw-limit` 控制每组在结果页显示多少条，`--kw-candidates` 控制送去审计的候选上限。
 
 脚本内部流水线：
 
 ```
+loadKwFile()   读关键词组
+  → analyseKeywords()  核心词命中 / 词数 / 泛化词 / 组间重叠 → 选出最优组
+  → 写关键词清单文档（清单 + 分析 + 命中数）
 search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
   → curate()      合并去重、剔除高危/长尾/子技能噪声，分首选·补强·需自审·Caution
   → audit()       skills.sh tele/audit + 五家明细 → 综合分 + 逐条理由
   → reputation()  GitHub / ClawHub / SkillsReview → 口碑分 → 综合分 → TOP10
-  → render*()     Markdown / JSON / HTML
+  → render*()     Markdown / JSON / HTML（HTML 带关键词切换器）
 ```
 
 产出文件与选项细节见 `references/script-usage.md`。
