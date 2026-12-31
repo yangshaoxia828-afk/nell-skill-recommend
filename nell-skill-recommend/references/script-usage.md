@@ -10,6 +10,21 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 
 `run.sh` 只做一件事：按 `SKILL_SCAN` 环境变量 → 包内 `scripts/skill-scan.mjs` 的顺序找到脚本并执行。
 
+## 脚本内部流水线
+
+```
+freshnessRows() 数据源新鲜度检查（阈值 --fresh-days）→ 过期就重新拉取
+  → search*（新增 skillmd 与 claudeskills.club 榜单）
+loadKwFile()   读关键词组
+  → analyseKeywords()  核心词命中 / 词数 / 泛化词 / 组间重叠 → 选出最优组
+  → 写关键词清单文档（清单 + 分析 + 命中数）
+search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
+  → curate()      合并去重、剔除高危/长尾/子技能噪声，分首选·补强·需自审·Caution
+  → audit()       skills.sh tele/audit + 五家明细 → 综合分 + 逐条理由
+  → reputation()  GitHub / ClawHub / SkillsReview → 口碑分 → 综合分 → TOP10
+  → render*()     Markdown / JSON / HTML（HTML 带关键词切换器）
+```
+
 ## 选项
 
 | 选项 | 作用 |
@@ -37,6 +52,21 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--out-dir <dir>` | **结构化输出**：按关键词分组写进一个目录（同一个关键词的产物放一个文件夹，见下节） |
 | `--conclusion <file>` | 把模型写的结论（markdown）渲染成结果页顶部的「结论」区块；每个关键词的独立页也会带上 |
 | `--dict-file <file>` | 把手工译文（`{"英文原文": "中文译文"}`）合并进本地词典 `~/.cache/skill-scan/zh-dict.json` |
+| `--stdout <full\|summary\|quiet>` | **标准输出模式，默认 `summary`**：`summary` 只打印需求、关键词候选、TOP10 表与明细、产出文件路径、本次消耗；`full` 打印整份 Markdown；`quiet` 不打印。`--md` 文件始终是完整内容 |
+
+### 标准输出模式（`--stdout`）
+
+脚本默认**不再把整份 Markdown 打到标准输出**——一次多关键词运行的全量 md 约 196 KB（约 12.5K tokens），会整块灌进模型上下文。默认的 `summary` 只输出：
+
+1. 需求与核心关键词；
+2. 关键词候选表（组 / 关键词 / 分析分 / 命中 / 是否选中）；
+3. TOP10 表（技能 / 功能 / 综合分 / 安全分 / 口碑分 / 来源）；
+4. TOP10 明细（功能、安全理由、口碑信号、来源链接）；
+5. 结论（如果传了 `--conclusion`）；
+6. 产出文件路径；
+7. 本次运行消耗（耗时、请求数、翻译次数、token）。
+
+完整内容始终在 `--md` / `--json` / `--html` / `--out-dir` 产出的文件里，需要全文时显式加 `--stdout full`。
 
 ### 数据源清单（registry）
 

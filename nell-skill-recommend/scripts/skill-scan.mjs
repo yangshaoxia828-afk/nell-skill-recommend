@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -60,6 +60,7 @@ let SOURCES_DROP = null;
 let CONCLUSION_FILE = null;
 let DICT_FILE = null;
 let OUT_DIR = null;
+let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避免整份 md 灌进模型上下文）
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -79,6 +80,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--conclusion') CONCLUSION_FILE = v;
     else if (a === '--dict-file') DICT_FILE = v;
     else if (a === '--out-dir') OUT_DIR = v;
+    else if (a === '--stdout') STDOUT_MODE = (v === 'full' || v === 'quiet') ? v : 'summary';
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -221,6 +223,21 @@ function tokenText(t) {
   if (t.cumulative != null) bits.push(`账号累计 ${num(t.cumulative)} tokens`);
   if (t.model) bits.push(`模型 ${t.model}`);
   if (t.source) bits.push(`来源：${t.source}`);
+  if (t.note) bits.push(t.note);
+  return bits.join('；') || '未提供';
+}
+
+/** tokenText 的纯文本版（摘要输出用，不带 HTML 标签） */
+function tokenTextPlain(t) {
+  if (!t) return '未采集';
+  const bits = [];
+  const num = (v) => (v == null ? '' : Number(v).toLocaleString('en-US'));
+  if (t.total != null) bits.push(`本次消耗 ${num(t.total)} tokens`);
+  else bits.push('本次消耗未测到');
+  if (t.input != null) bits.push(`输入 ${num(t.input)}`);
+  if (t.output != null) bits.push(`输出 ${num(t.output)}`);
+  if (t.cumulative != null) bits.push(`账号累计 ${num(t.cumulative)} tokens`);
+  if (t.model) bits.push(`模型 ${t.model}`);
   if (t.note) bits.push(t.note);
   return bits.join('；') || '未提供';
 }
@@ -471,7 +488,16 @@ function sourcesInfo() {
     const approach = manualVerified ? (n.approach || a.approach) : (a.approach || n.approach);
     const ease = manualVerified ? (n.ease || a.ease) : (a.ease || n.ease);
     return {
-      ...d,
+      // 字段白名单：不要把 registry 条目整份展开（probes/auto 里可能有大段正文）
+      name: d.name, url: d.url, category: d.category, status: d.status, at: d.at,
+      note: d.note || '',
+      endpoints: (d.endpoints || []).map((e) => (typeof e === 'string' ? e : e.url)),
+      probes: (d.probes || []).map(slimProbe),
+      auto: (d.auto || []).map(slimProbe),
+      autoNote: d.autoNote || {},
+      probeHistory: d.probeHistory || [],
+      failStreak: d.failStreak || 0,
+      flapping: !!d.flapping,
       reason: pick('reason', reason || '（未记录原因）'),
       approach: pick('approach', approach || ''),
       ease: pick('ease', ease || ''),
@@ -496,9 +522,28 @@ function sourcesInfo() {
 function readRegistry() {
   try {
     const d = JSON.parse(readFileSync(registryPath(), 'utf8'));
-    if (d && typeof d === 'object') return d;
+    if (d && typeof d === 'object') return migrateRegistry(d);
   } catch { /* 没有或读不了 */ }
   return { lastDiscovery: null, discovered: [], registered: [] };
+}
+
+/**
+ * 自愈迁移：旧版 registry 把探测响应全文（单条可达 400KB）存进 probes/auto，
+ * 18 个候选就膨胀到 14MB。探测正文只在探测当场有用，落地只留证据摘要。
+ */
+function migrateRegistry(reg) {
+  let dirty = false;
+  for (const e of (reg.discovered || [])) {
+    for (const k of ['probes', 'auto']) {
+      if (!Array.isArray(e[k])) continue;
+      const before = e[k].some((x) => x && typeof x.text === 'string');
+      if (before) { e[k] = e[k].map(slimProbe); dirty = true; }
+    }
+  }
+  if (dirty) {
+    try { writeFileSync(registryPath(), JSON.stringify(reg, null, 2)); } catch { /* 写不了就下次再说 */ }
+  }
+  return reg;
 }
 
 /** 探活一个候选端点：状态码 / 是否 JSON / 能否按关键词命中 */
@@ -541,6 +586,14 @@ async function probeEndpoint(url, kw, declaredKind = 'unknown') {
   } catch (e) {
     return { url: testUrl, status: 0, json: false, count: null, keywordHit: false, kind: 'unknown', ok: false, note: `请求失败：${e.message.slice(0, 60)}` };
   }
+}
+
+/** 探测响应正文只在探测当场有用；写进 registry 前只留证据摘要 */
+function slimProbe(p) {
+  if (!p || typeof p !== 'object') return p;
+  const { text, ...rest } = p;
+  if (!text) return rest;
+  return { ...rest, snippet: String(text).slice(0, 400), textBytes: String(text).length };
 }
 
 /** 取 URL 的 origin */
@@ -855,8 +908,8 @@ async function registerSources(file, docPath, kw) {
     const best = probes.find((p) => p.ok) || probes[0] || null;
     results.push({
       ...c,
-      probes,
-      auto,
+      probes: probes.map(slimProbe),
+      auto: (auto || []).map(slimProbe),
       autoNote: derived,
       kind: best ? (best.declaredKind !== 'unknown' ? best.declaredKind : best.kind) : 'unknown',
       status: probes.some((p) => p.ok) ? '可达' : (probes.length ? '需人工确认' : '未探活'),
@@ -2012,19 +2065,27 @@ function repSignals(rep) {
   return bits.join('；');
 }
 
-function renderReputation(rows, keyword) {
-  const clip = (s, n) => {
-    const t = String(s || '').replace(/\s+/g, ' ').trim();
-    return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : (t || '—');
-  };
+function repSplit(rows) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const pending = rows.filter((r) => r.combined === null);
+  return { sorted, pending };
+}
+
+function repClip(s, n) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : (t || '—');
+}
+
+/** TOP10 段（摘要与全文共用） */
+function renderTop10(rows, keyword) {
+  const clip = repClip;
+  const { sorted } = repSplit(rows);
   const L = [];
+  const top10 = sorted.slice(0, 10);
   L.push(`\n## 人工评价与综合推荐　关键词「${keyword}」`);
   L.push('\n口碑分：GitHub 星标（最多 40）+ fork（最多 20）+ ClawHub 站内星标（最多 15）+ 站内评论（最多 15）+ SkillsReview 评价数（最多 10）。');
   L.push('综合分 = 安全分 × 0.6 + 口碑分 × 0.4；无第三方安全分的不参与排序，标「待补安全评分」。');
   L.push('\n### TOP10 推荐');
-  const top10 = sorted.slice(0, 10);
   top10.forEach((r, i) => {
     L.push(`\n**${i + 1}. ${r.name}** — 综合 ${r.combined}（安全 ${r.securityScore} · 口碑 ${r.reputationScore}）`);
     L.push(`- 功能：${clip(zhOf(r.desc, r.descZh) || r.desc, 200)}`);
@@ -2033,8 +2094,17 @@ function renderReputation(rows, keyword) {
     L.push(`- 来源：${r.tier || '—'} · ${r.link || ''}`);
     if (r.repo) L.push(`- GitHub：https://github.com/${r.repo}`);
   });
-  if (sorted.length > top10.length) {
-    L.push(`\n### 其余带安全分的技能（${sorted.length - top10.length} 条）`);
+  return { md: L.join('\n'), top10, sorted };
+}
+
+/** 其余段：其余带安全分的表格 + 待补安全评分 */
+function renderRest(rows) {
+  const clip = repClip;
+  const { sorted, pending } = repSplit(rows);
+  const top10n = Math.min(10, sorted.length);
+  const L = [];
+  if (sorted.length > top10n) {
+    L.push(`\n### 其余带安全分的技能（${sorted.length - top10n} 条）`);
     L.push('');
   } else {
     L.push('\n### 全部带安全分的技能');
@@ -2055,6 +2125,87 @@ function renderReputation(rows, keyword) {
   }
   return L.join('\n');
 }
+
+function renderReputation(rows, keyword) {
+  const { md } = renderTop10(rows, keyword);
+  return md + '\n' + renderRest(rows);
+}
+
+/**
+ * 摘要输出（--stdout summary，默认）：需求与关键词 + TOP10 表 + TOP10 明细 + 产出路径 + 本次消耗。
+ * 目的是不把整份 md 灌进模型上下文；完整内容仍然写进 --md / --json / --html / --out-dir。
+ */
+function renderSummary({ requirement, core, groups, bestLabel, rows, keyword, outputs, usage, conclusion }) {
+  const L = [];
+  const clip = repClip;
+  L.push('# 推荐结果摘要');
+  if (requirement) L.push(`\n需求：${requirement}`);
+  if (core && core.length) L.push(`核心关键词：${Array.isArray(core) ? core.join('、') : core}`);
+  if (bestLabel) L.push(`选中关键词：**${bestLabel}**`);
+
+  if (groups && groups.length) {
+    L.push('\n## 关键词候选\n');
+    L.push('| 组 | 关键词 | 分析分 | 命中 | 结论 |');
+    L.push('|----|--------|--------|------|------|');
+    for (const g of groups) {
+      L.push(`| ${g.id} | ${g.label} | ${g.score} | ${g.hits ?? 0} | ${g.best ? '**选中（已完整搜索）**' : '备选（可切换）'} |`);
+    }
+  }
+
+  if (rows && rows.length) {
+    const { sorted, pending } = repSplit(rows);
+    const top10 = sorted.slice(0, 10);
+    L.push(`\n## TOP10 推荐　关键词「${keyword || ''}」\n`);
+    L.push('| # | 技能 | 综合分 | 安全分 | 口碑分 | 来源 |');
+    L.push('|---|------|--------|--------|--------|------|');
+    top10.forEach((r, i) => {
+      L.push(`| ${i + 1} | ${r.name} | ${r.combined} | ${r.securityScore} | ${r.reputationScore} | ${r.tier || '—'} |`);
+    });
+    if (pending.length) L.push(`\n_另有 ${pending.length} 条无第三方安全分，标「待补安全评分」，见结果文件。_`);
+
+    L.push('\n## TOP10 明细\n');
+    top10.forEach((r, i) => {
+      L.push(`**${i + 1}. ${r.name}** — 综合 ${r.combined}（安全 ${r.securityScore} · 口碑 ${r.reputationScore}）`);
+      L.push(`功能：${clip(zhOf(r.desc, r.descZh) || r.desc, 90)}`);
+      L.push(`安全：${clip((r.securityReasons || []).join('；'), 70)}　口碑：${clip(repSignals(r.reputation), 70)}`);
+      L.push(`来源：${r.tier || '—'}${r.repo ? ` · https://github.com/${r.repo}` : ` · ${r.link || ''}`}`);
+    });
+  }
+
+  if (conclusion) {
+    const c = String(conclusion).trim();
+    if (c) {
+      // 结论文件自带标题时不再重复加一层
+      if (!/^#{1,3}\s/m.test(c)) L.push('\n## 结论（模型综合判断）\n');
+      L.push(c);
+      L.push('');
+    }
+  }
+
+  if (outputs && outputs.length) {
+    L.push('\n## 产出文件\n');
+    for (const o of outputs) L.push(`- ${o}`);
+  }
+
+  if (usage) {
+    L.push('\n## 本次运行消耗\n');
+    L.push(`- 总耗时：${fmtMs(usage.totalMs || 0)}`);
+    L.push(`- 网络请求：${usage.requests || 0} 次（失败 ${usage.failures || 0}，缓存命中 ${usage.cacheHits || 0}）`);
+    L.push(`- 描述翻译：${usage.translations || 0} 次（失败 ${usage.translationFailures || 0}，备用源 ${usage.translationFallback || 0}）`);
+    if (usage.translationQuota) L.push(`- ⚠️ ${usage.translationNote || 'MyMemory 今日免费额度已用尽'}`);
+    L.push(`- Token：${usage.tokens ? tokenTextPlain(usage.tokens) : '未采集（脚本自身不调用 LLM；用 --usage 传入本次运行的 token 用量）'}`);
+  }
+
+  L.push('\n_完整结果见 --md / --json / --html / --out-dir 产出文件；加 `--stdout full` 可打印完整 Markdown。_');
+  return L.join('\n');
+}
+
+/** 按 --stdout 模式输出 */
+function emitStdout(fullMd, summaryMd) {
+  if (STDOUT_MODE === 'quiet') return;
+  console.log(STDOUT_MODE === 'full' ? fullMd : summaryMd);
+}
+
 
 function serialiseReputation(rows) {
   return rows.map((r) => ({
@@ -3042,7 +3193,19 @@ async function main() {
     if (auditRows) md += renderAudit(auditRows);
     if (reputationRows) md += renderReputation(reputationRows, KEYWORDS[0]);
   }
-  console.log(md);
+  const summaryMd = renderSummary({
+    requirement: '', core: KEYWORDS, groups: [], bestLabel: KEYWORDS[0],
+    rows: reputationRows || [], keyword: KEYWORDS[0],
+    outputs: [
+      JSON_OUT ? `结果 JSON：${JSON_OUT}` : '',
+      MD_OUT ? `扫描结果 Markdown：${MD_OUT}` : '',
+      HTML_OUT ? `推荐页：${HTML_OUT}` : '',
+      OUT_DIR ? `结构化输出目录：${OUT_DIR}` : '',
+    ].filter(Boolean),
+    usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+    conclusion: conclusion ? conclusion.md : '',
+  });
+  emitStdout(md, summaryMd);
 
   if (JSON_OUT) {
     writeFileSync(JSON_OUT, JSON.stringify({
@@ -3379,7 +3542,23 @@ async function mainKw() {
   md += renderCurate(curated, best.label);
   if (auditRows) md += renderAudit(auditRows);
   if (reputationRows) md += renderReputation(reputationRows, best.label);
-  console.log(md);
+  const summaryMd = renderSummary({
+    requirement: kw.requirement || '', core: kw.core || [],
+    groups: groupViews.map((v) => ({ id: v.id, label: v.label, score: v.score, hits: v.hits, best: v.best })),
+    bestLabel: best.label,
+    rows: reputationRows || [], keyword: best.label,
+    outputs: [
+      docPath ? `关键词清单：${docPath}` : '',
+      MD_OUT ? `扫描结果 Markdown：${MD_OUT}` : '',
+      JSON_OUT ? `结果 JSON：${JSON_OUT}` : '',
+      HTML_OUT ? `推荐页：${HTML_OUT}` : '',
+      OUT_DIR ? `结构化输出目录：${OUT_DIR}` : '',
+      USAGE_FILE ? `运行用量：${USAGE_FILE}` : '',
+    ].filter(Boolean),
+    usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
+    conclusion: conclusion ? conclusion.md : '',
+  });
+  emitStdout(md, summaryMd);
 
   if (JSON_OUT) {
     writeFileSync(JSON_OUT, JSON.stringify({
