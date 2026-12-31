@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -54,6 +54,8 @@ let KW_CANDIDATES = KW_DEFAULT_CANDIDATES;
 let USAGE_FILE = null;
 let RENDER_FROM = null;
 let FRESH_DAYS = 7;
+let SOURCES_FILE = null;
+let SOURCES_DOC = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -67,6 +69,8 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--usage') USAGE_FILE = v;
     else if (a === '--render') RENDER_FROM = v;
     else if (a === '--fresh-days') FRESH_DAYS = Number.isFinite(Number(v)) ? Math.max(1, Number(v)) : 7;
+    else if (a === '--sources') SOURCES_FILE = v;
+    else if (a === '--sources-doc') SOURCES_DOC = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -228,6 +232,269 @@ function cacheList(prefix) {
 }
 
 /* ───────────────────────── 数据源新鲜度检查 ───────────────────────── */
+
+/* ───────────────────────── 源 5：skillmd（API，一个站覆盖热门/评价/打分三类） ───────────────────────── */
+
+const SKILLMD_VERDICT = { pass: 'safe', caution: 'medium', warn: 'medium', fail: 'critical', blocked: 'critical' };
+
+async function searchSkillMd(kw) {
+  const out = { source: 'skillmd', items: [], note: '' };
+  const d = await getJSON(`https://skillmd.com/api/search?q=${encodeURIComponent(kw)}`);
+  if (!d || !Array.isArray(d.items)) { out.note = '搜索 API 无响应'; return out; }
+  for (const it of d.items) {
+    const slug = String(it.slug || '');
+    const owner = slug.includes('/') ? slug.split('/')[0] : (it.owner_handle || '');
+    const name = slug.includes('/') ? slug.split('/').slice(1).join('/') : slug;
+    const risk = SKILLMD_VERDICT[String(it.verdict || '').toLowerCase()] || '';
+    out.items.push({
+      name: name || it.title || slug,
+      repo: slug,
+      owner,
+      installs: Number(it.install_count || 0),
+      link: `https://skillmd.com/skills/${slug}`,
+      summary: String(it.description || '').slice(0, 110),
+      // 第三方 AI 审计结论 → 映射到统一风险位，参与安全分
+      score: { gen: risk || '?', socket: '?', snyk: '?' },
+      raw: `rating ${it.avg_rating || 0}x${it.rating_count || 0} · ${it.verdict || '无判定'} · ${it.updated_at || ''}`,
+      rating: it.avg_rating || 0,
+      ratingCount: it.rating_count || 0,
+      repoStars: it.repo_stars || 0,
+    });
+  }
+  out.note = `命中 ${d.items.length}（含安装量、社区评分与 AI 审计判定）`;
+  return out;
+}
+
+/* ───────────────────────── 源 6：claudeskills.club 榜单（静态 HTML） ───────────────────────── */
+
+async function searchClaudeSkillsLeaderboard(kw) {
+  const out = { source: 'claudeskills.club 榜单', items: [], note: '' };
+  const html = await getText('https://claudeskills.club/leaderboard');
+  if (!html) { out.note = '榜单页无响应'; return out; }
+  const kwl = kw.toLowerCase();
+  const rows = html.match(/<tr[^>]*class="[^"]*leaderboard-row[^"]*"[\s\S]*?<\/tr>/g) || [];
+  const strip = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ').replace(/\s+/g, ' ').trim();
+  let matched = 0;
+  for (const tr of rows) {
+    const nameM = tr.match(/class="skill-name">([^<]+)</);
+    const srcM = tr.match(/class="source-link"[\s\S]*?<span>([^<]+)<\/span>/);
+    const instM = tr.match(/class="installs-value">([^<]+)</);
+    const hrefM = tr.match(/class="skill-link" href="([^"]+)"/);
+    const name = nameM ? strip(nameM[1]) : '';
+    const repo = srcM ? strip(srcM[1]) : '';
+    if (!name) continue;
+    const joined = `${name} ${repo}`.toLowerCase();
+    if (!joined.includes(kwl)) continue;
+    matched += 1;
+    out.items.push({
+      name,
+      repo,
+      owner: repo.includes('/') ? repo.split('/')[0] : '',
+      installs: instM ? instM[1].trim() : '',
+      link: hrefM ? `https://claudeskills.club${hrefM[1]}` : `https://claudeskills.club/skills/${repo}-${name}`,
+      summary: `安装量 ${instM ? instM[1].trim() : '—'} · 来源 ${repo || '—'}`,
+      score: {},
+      raw: `${repo} ${instM ? instM[1].trim() : ''}`,
+    });
+  }
+  out.items.sort((a, b) => numOf(b.installs) - numOf(a.installs));
+  out.note = `榜单 ${rows.length} 行，按关键词命中 ${matched} 条（每日重建）`;
+  return out;
+}
+
+/* ───────────────────────── 数据源清单（registry） ───────────────────────── */
+
+const SOURCES_REGISTRY = 'sources.json';   // ~/.cache/skill-scan/sources.json
+const DISCOVERY_DAYS = 7;                  // 发现节奏：一周一次
+
+/** 已接入的源（脚本内置的适配器 + 说明） */
+const BUILTIN_SOURCES = [
+  { name: 'skills.sh 搜索 API', category: '热门榜单', kind: 'api', status: '已接入' },
+  { name: 'ClawHub 搜索 API', category: '热门榜单', kind: 'api', status: '已接入' },
+  { name: 'KillerSkills', category: '热门榜单 / 第三方打分', kind: 'browser', status: '已接入' },
+  { name: 'Linkly 跨源 CSV', category: '热门榜单', kind: 'snapshot', status: '已接入' },
+  { name: 'skillmd.com', category: '热门榜单 / 人工评价 / 第三方打分', kind: 'api', status: '已接入' },
+  { name: 'claudeskills.club 榜单', category: '热门榜单', kind: 'html', status: '已接入' },
+  { name: 'LobeHub', category: '热门榜单 / 人工评价', kind: 'browser', status: '已接入' },
+  { name: 'TopRank Skills', category: '热门榜单', kind: 'browser', status: '已接入' },
+  { name: 'Skill Leaderboard', category: '热门榜单', kind: 'browser', status: '已接入' },
+  { name: 'GitHub API', category: '人工评价', kind: 'api', status: '已接入' },
+  { name: 'SkillsReview', category: '人工评价', kind: 'api', status: '已接入' },
+  { name: 'skills.sh 五家审计', category: '第三方打分', kind: 'api', status: '已接入' },
+];
+
+function registryPath() { return join(CACHE_DIR, SOURCES_REGISTRY); }
+
+/** 数据源清单摘要（给页面与文档用） */
+function sourcesInfo() {
+  const reg = readRegistry();
+  const days = reg.lastDiscovery
+    ? Math.floor((Date.now() - Date.parse(`${reg.lastDiscovery}T00:00:00Z`)) / 864e5)
+    : null;
+  return {
+    builtin: BUILTIN_SOURCES,
+    discovered: reg.discovered || [],
+    registered: reg.registered || [],
+    lastDiscovery: reg.lastDiscovery || null,
+    ageDays: days,
+    overdue: days === null ? true : days > DISCOVERY_DAYS,
+  };
+}
+
+function readRegistry() {
+  try {
+    const d = JSON.parse(readFileSync(registryPath(), 'utf8'));
+    if (d && typeof d === 'object') return d;
+  } catch { /* 没有或读不了 */ }
+  return { lastDiscovery: null, discovered: [], registered: [] };
+}
+
+/** 探活一个候选端点：状态码 / 是否 JSON / 能否按关键词命中 */
+async function probeEndpoint(url, kw, declaredKind = 'unknown') {
+  // 三种端点：带 {kw} 占位符的（按关键词取）· 路径含 api/search 的（带 q 参数查）· 其余静态页（只看可达）
+  const hasPlaceholder = url.includes('{kw}');
+  const isQueryable = hasPlaceholder || /\bapi\b|search|listing/i.test(url);
+  const sep = url.includes('?') ? '&' : '?';
+  const testUrl = hasPlaceholder
+    ? url.replace('{kw}', encodeURIComponent(kw))
+    : (isQueryable ? `${url}${sep}q=${encodeURIComponent(kw)}` : url);
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 12000);
+    const r = await fetch(testUrl, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json,text/html,*/*' } });
+    clearTimeout(t);
+    const text = await r.text();
+    const looksJson = /^\s*[[{]/.test(text);
+    let count = null;
+    if (looksJson) {
+      try {
+        const j = JSON.parse(text);
+        const arr = j.items || j.results || j.skills || j.data || (Array.isArray(j) ? j : null);
+        if (Array.isArray(arr)) count = arr.length;
+      } catch { /* 不是合法 JSON */ }
+    }
+    const hit = new RegExp(kw, 'i').test(text);
+    if (!isQueryable) {
+      return {
+        url: testUrl, status: r.status, json: looksJson, count, keywordHit: hit,
+        kind: looksJson ? 'api' : 'html', ok: r.ok, queryable: false,
+        note: r.ok ? '静态页可达（本身不支持关键词过滤）' : `HTTP ${r.status}`,
+      };
+    }
+    return {
+      url: testUrl, status: r.status, json: looksJson, count, keywordHit: hit,
+      kind: looksJson ? 'api' : 'html', ok: r.ok && hit, queryable: true,
+      note: r.ok ? (hit ? '可达且关键词命中' : '可达但关键词没命中') : `HTTP ${r.status}`,
+    };
+  } catch (e) {
+    return { url: testUrl, status: 0, json: false, count: null, keywordHit: false, kind: 'unknown', ok: false, note: `请求失败：${e.message.slice(0, 60)}` };
+  }
+}
+
+/** 登记候选源：探活后写进 registry */
+async function registerSources(file, docPath, kw) {
+  let data;
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    console.error(`候选文件读不了：${file}（${e.message}）`);
+    process.exit(1);
+  }
+  const candidates = (data.candidates || []).map((c) => ({
+    name: c.name || c.url || '(未命名)',
+    url: c.url || '',
+    category: c.category || '未分类',
+    note: c.note || '',
+    endpoints: (c.endpoints || []).map((e) => (typeof e === 'string' ? { url: e, method: 'GET', kind: 'unknown' } : e)),
+  }));
+
+  console.error(`\n📇 数据源登记：${candidates.length} 个候选`);
+  const results = [];
+  for (const c of candidates) {
+    console.error(`\n  · ${c.name}（${c.category}）`);
+    const probes = [];
+    for (const ep of c.endpoints.length ? c.endpoints : [{ url: c.url, method: 'GET', kind: 'unknown' }]) {
+      const pr = await probeEndpoint(ep.url, kw, ep.kind || 'unknown');
+      probes.push({ ...pr, declaredKind: ep.kind || 'unknown' });
+      console.error(`    ${pr.ok ? '✅' : '⚠️ '} ${pr.url}\n       ${pr.note}${pr.count !== null ? ` · 命中 ${pr.count} 条` : ''}`);
+    }
+    const best = probes.find((p) => p.ok) || probes[0] || null;
+    results.push({
+      ...c,
+      probes,
+      kind: best ? (best.declaredKind !== 'unknown' ? best.declaredKind : best.kind) : 'unknown',
+      status: probes.some((p) => p.ok) ? '可达' : (probes.length ? '需人工确认' : '未探活'),
+    });
+  }
+
+  const reg = readRegistry();
+  const prevNames = new Set([...BUILTIN_SOURCES.map((b) => b.name.toLowerCase()), ...reg.discovered.map((d) => d.name.toLowerCase())]);
+  const fresh = results.filter((r) => !prevNames.has(r.name.toLowerCase()));
+  reg.lastDiscovery = new Date().toISOString().slice(0, 10);
+  // 重复登记也要刷新探活结果（同名覆盖，不追加）
+  const merged = [];
+  for (const r of results) {
+    const i = reg.discovered.findIndex((d) => d.name.toLowerCase() === r.name.toLowerCase());
+    const entry = { ...r, status: '已发现未接', at: reg.lastDiscovery };
+    if (i >= 0) reg.discovered[i] = { ...reg.discovered[i], ...entry };
+    else merged.push(entry);
+  }
+  reg.discovered = [...reg.discovered, ...merged];
+  reg.registered = results.map((r) => ({ name: r.name, url: r.url, category: r.category, status: '已发现未接', at: reg.lastDiscovery }));
+  try { mkdirSync(CACHE_DIR, { recursive: true }); writeFileSync(registryPath(), JSON.stringify(reg, null, 2)); } catch (e) { /* ignore */ }
+
+  if (docPath) {
+    const L = [];
+    L.push('# 数据源清单');
+    L.push(`\n上次发现：${reg.lastDiscovery}　（节奏：每 ${DISCOVERY_DAYS} 天一次）`);
+    L.push('\n## 已接入的源（脚本内置适配器）');
+    L.push('\n| 源 | 类别 | 取数方式 |');
+    L.push('|----|------|----------|');
+    for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
+    L.push('\n## 本次登记的候选');
+    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 |');
+    L.push('|----|------|------|------|------|');
+    for (const r of results) {
+      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} |`);
+    }
+    L.push(`\n新站（此前未登记）**${fresh.length}** 个：${fresh.map((f) => f.name).join('、') || '无'}`);
+    writeFileSync(docPath, L.join('\n'));
+    console.error(`\n数据源清单已写入 ${docPath}`);
+  }
+  console.error(`\n已登记 ${results.length} 个候选，其中新站 ${fresh.length} 个；registry：${registryPath()}`);
+  return reg;
+}
+
+/** 只看登记状态与上次发现时间 */
+function showSources(docPath) {
+  const reg = readRegistry();
+  const days = reg.lastDiscovery
+    ? Math.floor((Date.now() - Date.parse(`${reg.lastDiscovery}T00:00:00Z`)) / 864e5)
+    : null;
+  console.log(`\n## 数据源清单\n`);
+  console.log(`上次发现：${reg.lastDiscovery || '从未'}${days !== null ? `（距今 ${days} 天${days > DISCOVERY_DAYS ? '，已超期，该跑一次发现' : ''}）` : ''}`);
+  console.log(`\n已接入的源（${BUILTIN_SOURCES.length} 个）：`);
+  for (const b of BUILTIN_SOURCES) console.log(`  · ${b.name}　[${b.category}]　${b.kind}`);
+  if (reg.discovered.length) {
+    console.log(`\n登记过的候选（${reg.discovered.length} 个）：`);
+    for (const d of reg.discovered) console.log(`  · ${d.name}　[${d.category}]　${d.status}`);
+  }
+  if (docPath) {
+    const L = [`# 数据源清单\n`, `上次发现：${reg.lastDiscovery || '从未'}${days !== null ? `（距今 ${days} 天）` : ''}\n`];
+    L.push('## 已接入的源\n');
+    L.push('| 源 | 类别 | 取数方式 |\n|----|------|----------|');
+    for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
+    if (reg.discovered.length) {
+      L.push('\n## 登记过的候选\n');
+      L.push('| 源 | 类别 | 状态 | 发现于 |\n|----|------|------|--------|');
+      for (const d of reg.discovered) L.push(`| ${d.name} | ${d.category} | ${d.status} | ${d.at || reg.lastDiscovery} |`);
+    }
+    writeFileSync(docPath, L.join('\n'));
+    console.error(`\n数据源清单已写入 ${docPath}`);
+  }
+}
+
+/* ───────────────────────── 数据源清单（registry） ───────────────────────── */
 
 /** 本地 Linkly 快照：数据日期、距今天数、文件数 */
 function linklySnapshot() {
@@ -775,6 +1042,31 @@ function curate(all, browserResults) {
         e.link = e.link || it.link;
         e.desc = e.desc || it.summary || '';
         e.srcs.add('ClawHub');
+      }
+    } else if (s.source === 'skillmd') {
+      for (const it of s.items) {
+        const owner = (it.repo || '').split('/')[0];
+        const e = get(`${owner}/${it.name}`.toLowerCase());
+        e.name = it.name; e.owner = owner;
+        e.repo = e.repo || it.repo || '';
+        e.installs = Math.max(e.installs, numOf(it.installs));
+        e.link = e.link || it.link;
+        e.desc = e.desc || it.summary || '';
+        e.gen = normRisk(it.score?.gen) || e.gen;
+        e.socket = normRisk(it.score?.socket) || e.socket;
+        e.snyk = normRisk(it.score?.snyk) || e.snyk;
+        e.srcs.add('skillmd');
+      }
+    } else if (s.source === 'claudeskills.club 榜单') {
+      for (const it of s.items) {
+        const owner = (it.repo || '').split('/')[0];
+        const e = get(`${owner}/${it.name}`.toLowerCase());
+        e.name = it.name; e.owner = owner;
+        e.repo = e.repo || it.repo || '';
+        e.installs = Math.max(e.installs, numOf(it.installs));
+        e.link = e.link || it.link;
+        e.desc = e.desc || it.summary || '';
+        e.srcs.add('claudeskills.club');
       }
     } else if (s.source === 'KillerSkills') {
       for (const it of s.items) {
@@ -1411,7 +1703,7 @@ const HTML_STYLE = `
   }
 `;
 
-function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null) {
+function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null, srcInfo = null) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const top = sorted.slice(0, 10);
   const rest = sorted.slice(10);
@@ -1555,6 +1847,19 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     <p class="note">超过 ${FRESH_DAYS} 天的本地快照会自动重新拉取；实时源每次都联网；12–24 小时短缓存过期即自动重取。</p>
   </section>` : '';
 
+  /* 数据源清单：已接入的源 + 上次发现时间 + 已发现未接的站 */
+  const srcSection = srcInfo ? `<section id="sources">
+    <div class="sec-head"><h2>数据源清单</h2><span class="n">已接入 ${srcInfo.builtin.length} 个${srcInfo.discovered.length ? ` · 已发现未接 ${srcInfo.discovered.length} 个` : ''}</span></div>
+    <table>
+      <thead><tr><th>源</th><th>类别</th><th>取数方式</th><th>状态</th></tr></thead>
+      <tbody>
+        ${srcInfo.builtin.map((b) => `<tr><td>${htmlEsc(b.name)}</td><td class="small">${htmlEsc(b.category)}</td><td class="small">${htmlEsc(b.kind)}</td><td><span class="tag good">已接入</span></td></tr>`).join('')}
+        ${srcInfo.discovered.map((d) => `<tr><td>${htmlEsc(d.name)}</td><td class="small">${htmlEsc(d.category || '')}</td><td class="small">${htmlEsc(d.kind || '')}</td><td><span class="tag warn">${htmlEsc(d.status || '已发现未接')}</span></td></tr>`).join('')}
+      </tbody>
+    </table>
+    <p class="note">上次数据源发现：${srcInfo.lastDiscovery || '从未'}${srcInfo.ageDays !== null ? `（距今 ${srcInfo.ageDays} 天）` : ''}${srcInfo.overdue ? '　—　已超过一周，该跑一次「数据源发现」了' : ''}。发现步骤独立执行，用 <code>references/discovery-prompts.md</code> 里的提示词搜索新站，再登记进清单。</p>
+  </section>` : '';
+
   /* 本次运行消耗：耗时（分阶段）+ 请求/缓存 + token */
   const costSection = usage ? `<section id="cost">
     <div class="sec-head"><h2>本次运行消耗</h2><span class="n">${htmlEsc(fmtMs(usage.totalMs))}</span></div>
@@ -1590,9 +1895,10 @@ ${sidenav}
     <span><b>${pending.length}</b> 条待补安全评分</span>
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
+  ${srcSection}
   ${freshSection}
   ${kwSection}
-  <nav class="sticky"><a href="#keywords">搜索关键词</a>${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}<a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
+  <nav class="sticky"><a href="#keywords">搜索关键词</a>${srcInfo ? '<a href="#sources">数据源清单</a>' : ''}${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}<a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
     ${topSection}
@@ -1893,10 +2199,14 @@ const SOURCES = {
   'ClawHub': searchClawHub,
   'KillerSkills': searchKillerSkills,
   'Linkly 跨源数据': searchLinkly,
+  'skillmd': searchSkillMd,
+  'claudeskills.club 榜单': searchClaudeSkillsLeaderboard,
 };
 
 async function main() {
   if (RENDER_FROM) return renderOnly();
+  if (SOURCES_FILE) return registerSources(SOURCES_FILE, SOURCES_DOC, POS[0] || 'upwork');
+  if (FLAGS.has('--sources-check')) return showSources(SOURCES_DOC);
   if (KW_FILE) return mainKw();
   const runStart = Date.now();
   const freshRows = freshnessRows();
@@ -1976,6 +2286,7 @@ async function main() {
       keywords: KEYWORDS, sources: all, browser: browserResults,
       usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
       freshness: freshRows.map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
+      source_registry: sourcesInfo(),
       curated: serialiseCurate(curated),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
       ...(reputationRows ? { reputation: serialiseReputation(reputationRows) } : {}),
@@ -1990,7 +2301,7 @@ async function main() {
     if (!reputationRows) {
       console.error('HTML 需要 --audit（会一起跑口碑与综合推荐）');
     } else {
-      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows));
+      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo()));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -2054,7 +2365,7 @@ function renderOnly() {
       : null);
 
   const keyword = (kwinfo && kwinfo.bestLabel) || (Array.isArray(data.keywords) ? data.keywords.join(' / ') : '');
-  writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage));
+  writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage, null, sourcesInfo()));
   console.error(`HTML 已重渲染 ${HTML_OUT}（来自 ${RENDER_FROM}，未重新检索）`);
   if (FLAGS.has('--open')) {
     console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -2274,7 +2585,7 @@ async function mainKw() {
       writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, best.label, {
         requirement: kw.requirement, core: kw.core, docPath, bestId: best.id,
         groups: groupViews, cmd: docCmd,
-      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows));
+      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo()));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);

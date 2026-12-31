@@ -78,6 +78,29 @@ bash scripts/run.sh upwork "upwork proposal" freelance --audit \
 
 常用选项：`--audit`（必加，否则没有分档与评分）、`--curate`（只打印推荐分档）、`--no-browser`（跳过 3 个 SPA 站点，快约 15 秒）、`--open`（跑完自动用系统浏览器打开结果页）、`--kw-file` / `--kw-doc` / `--kw-limit` / `--kw-candidates` / `--usage` / `--render`。
 
+### 数据源清单与「数据源发现」
+
+页面有「数据源清单」区块：已接入的源（12 个）、已发现但还没写适配器的站（11 个）、上次发现时间与是否超期。
+
+**发现步骤是独立的**，不随每次检索跑，一周一次：
+
+```bash
+# ① 读 references/discovery-prompts.md 里的三类提示词 → web_search → 写 sources-candidates.json
+# ② 登记 + 探活
+node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data-sources.md
+# ③ 只看状态
+node scripts/skill-scan.mjs --sources-check
+```
+
+提示词在 `references/discovery-prompts.md`：热门 skill 搜索源 / 人工评价来源 / 第三方人工半人工打分站各 3–4 条，全部实测命中过。脚本自己不会联网搜索（没有可用搜索 API），所以由模型跑提示词、脚本负责探活与登记。
+
+**登记 ≠ 接入**：接一个新源要写一个适配器函数。已接入的两个新源：
+
+| 源 | 取数方式 | 覆盖 | 说明 |
+|---|---|---|---|
+| skillmd.com | JSON API | 热门 / 人工评价 / 第三方打分 | 一个站覆盖三类，安装量、社区评分、AI 审计判定都带；`verdict` 映射为统一风险位参与安全分 |
+| claudeskills.club 榜单 | 静态 HTML | 热门 | 全站安装量总榜，每日重建；不支持关键词过滤，只在命中总榜时才有条目 |
+
 ### 结果页长什么样
 
 - **左侧固定导航栏**（宽度 ≥1181px 显示，窄屏自动隐藏）：按区块列目录与条目数，滚动时自动高亮当前区块；

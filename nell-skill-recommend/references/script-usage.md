@@ -31,6 +31,16 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--render <scan.json>` | 不重新检索，用已有 JSON 重渲染结果页（补 token 用量后刷新页面用） |
 | `--fresh-days <n>` | 数据源新鲜度阈值（默认 7 天），超期快照自动重拉 |
 | `--fresh-check` | 只做数据源新鲜度检查并输出表格，不检索 |
+| `--sources <file>` | 登记候选数据源（发现步骤用）：探活、判定取数方式、写进 registry |
+| `--sources-doc <file>` | 数据源清单文档输出路径 |
+| `--sources-check` | 只看已登记数据源与上次发现时间 |
+
+### 数据源清单（registry）
+
+- 已接入的源写在脚本的 `BUILTIN_SOURCES`（有适配器，能真的取数）；
+- 发现步骤登记的候选写在 `~/.cache/skill-scan/sources.json`，状态一律是「已发现未接」——**登记 ≠ 接入**，接一个源要写一个适配器函数；
+- `--sources` 会逐个探活候选端点：带 `{kw}` 占位符的按关键词取、路径含 api/search 的带 `q` 参数查、其余静态页只看可达性；
+- 页面「数据源清单」区块会显示已接入的源、已发现未接的站、上次发现时间与是否超期（>7 天提示该跑发现）。
 
 ## 多关键词模式（`--kw-file`）
 
@@ -113,6 +123,15 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 ```bash
 node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usage.json --open
 ```
+
+## 新增的检索源
+
+| 源 | 取数方式 | 覆盖类别 | 说明 |
+|---|---|---|---|
+| skillmd | JSON API（`/api/search?q=`） | 热门 / 人工评价 / 第三方打分 | 一个站覆盖三类：安装量、社区评分、AI 审计判定（`verdict` 映射为统一风险位，参与安全分） |
+| claudeskills.club 榜单 | 静态 HTML（`/leaderboard`） | 热门 | 全站安装量总榜，每日重建；**不支持关键词过滤**，只在关键词命中总榜时有条目 |
+
+未接入但已登记的站（oathe.ai、ModelsAtlas、skillpi.com、agentskills.cv、skillsafe.ai、skill-signal.org、suedeai.directory、skillselion.com、verified-skill.com、tessl.ai、skillbay.sh）见结果页「数据源清单」。
 
 ## 耗时
 

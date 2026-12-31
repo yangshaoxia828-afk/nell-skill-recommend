@@ -103,6 +103,9 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--render <scan.json>`：不重新检索，直接用已有 JSON 重渲染结果页（事后补 token 用量时用，避免重跑一遍）；
 - `--fresh-days <n>`：数据源新鲜度阈值（默认 7 天）。超过阈值的本地快照会在检索前自动重新拉取；
 - `--fresh-check`：只做新鲜度检查并输出表格，不检索（排查数据源用）；
+- `--sources <file>`：登记候选数据源并探活（发现步骤用，与检索互不影响）；
+- `--sources-doc <file>`：数据源清单文档输出路径；
+- `--sources-check`：只看已登记的数据源与上次发现时间（判断该不该跑发现）；
 - `--curate` 只打印推荐分档；`--no-browser` 跳过 3 个 SPA 站点（快约 15 秒，代价是没有 LobeHub / TopRank / Leaderboard 数据）；
 - 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；
 - 关键词组越多耗时越长；`--kw-limit` 控制每组在结果页显示多少条，`--kw-candidates` 控制送去审计的候选上限。
@@ -111,6 +114,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 
 ```
 freshnessRows() 数据源新鲜度检查（阈值 --fresh-days）→ 过期就重新拉取
+  → search*（新增 skillmd 与 claudeskills.club 榜单）
 loadKwFile()   读关键词组
   → analyseKeywords()  核心词命中 / 词数 / 泛化词 / 组间重叠 → 选出最优组
   → 写关键词清单文档（清单 + 分析 + 命中数）
@@ -136,6 +140,25 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 5. 「其它结果查看入口」表：全量原始表、结构化 JSON、分档、安全评测各在哪个文件
 
 汇报时先给结论再给细节，并把两条限制讲清楚：**首选档的 ClawHub 技能多数没有第三方安全分**；**ClawHub 站内评论正文拿不到**（公开 API 只有计数），口碑实际靠 GitHub 星标与 SkillsReview。
+
+## 数据源发现（独立步骤，一周一次，不是每次都跑）
+
+日常检索只读**已登记的数据源清单**，不跑发现。什么时候跑：距上次发现超过 7 天，或用户要求看看有没有新源。
+
+发现步骤的提示词在 `references/discovery-prompts.md`（三类各 3–4 条），流程：
+
+1. 读 `references/discovery-prompts.md`，按三类提示词调用 `web_search`；
+2. 把找到的候选站写成 `sources-candidates.json`（格式见该文件）；
+3. 登记 + 探活（脚本负责，不联网搜索）：
+
+```bash
+node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data-sources.md
+```
+
+4. 看清单：哪些站可达、哪些只是「已发现未接」。**接一个新源要写适配器**（脚本里 SOURCES 的一个函数），不是配置能解决的；
+5. 只看状态、不重跑：`node scripts/skill-scan.mjs --sources-check`。
+
+已接入的源（14 个）在结果页「数据源清单」区块里列着；已发现但还没写适配器的也列着，标「已发现未接」。
 
 ## 第 5 步：打开结果页 + 补 token
 
@@ -174,6 +197,7 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | `references/flow.md` | 需要完整四步流程、产出物清单、一页速查时 |
 | `references/scoring.md` | 汇报分数、解释为什么某条被剔除或降级时 |
 | `references/script-usage.md` | 写命令、解释选项、排查缓存与限流时 |
+| `references/discovery-prompts.md` | 跑数据源发现步骤时（提示词 + 候选文件格式） |
 
 ## 边界与注意
 
