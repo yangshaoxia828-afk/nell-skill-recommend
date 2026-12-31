@@ -153,13 +153,17 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 3. 登记 + 探活（脚本负责，不联网搜索）：
 
 ```bash
-node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data-sources.md
+node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc 数据源/data-sources.md
 ```
 
 4. 看清单：哪些站可达、哪些只是「已发现未接」。**接一个新源要写适配器**（脚本里 SOURCES 的一个函数），不是配置能解决的；
 5. 只看状态、不重跑：`node scripts/skill-scan.mjs --sources-check`。
 
 已接入的源（12 个）在结果页「数据源清单」区块里列着；已发现但还没写适配器的也列着，标「已发现未接」，并在「为什么还没接」折叠块里写明**未接入原因**与**简单接入方案**（细节见 `references/unconnected-sources.md`）。
+
+站点全景（还有哪些站、每一类干什么）在 `references/data-sources.md`；要手工审某一个 skill 时看 `references/security-audit.md`。
+
+> 注意两个同名文件别搞混：`references/data-sources.md` 是**手写整理的站点全景**（静态）；`数据源/data-sources.md` 是 `--sources-doc` **每次登记时按 registry 重新生成**的清单快照。
 
 ## 第 5 步：打开结果页 + 补 token
 
@@ -200,11 +204,13 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | `references/script-usage.md` | 写命令、解释选项、排查缓存与限流时 |
 | `references/discovery-prompts.md` | 跑数据源发现步骤时（提示词 + 候选文件格式） |
 | `references/unconnected-sources.md` | 用户问「为什么这个源没接」或决定接哪个新源时（未接入原因 + 简单接入方案） |
+| `references/data-sources.md` | 需要知道「还有哪些站点可以找 skill」时（榜单 / 补充来源 / 人工评价 / 社区渠道全景 + 接入状态） |
+| `references/security-audit.md` | 用户要求手工审一个具体 skill 时（零安装的安全评测流程与五家分歧样例） |
 
 ## 边界与注意
 
 - **不要安装软件**：LobeHub CLI、SkillHub CN CLI 都要注册或 `curl|bash`，一律跳过。
 - **功能描述非中文时**脚本会自动翻译：先查 `~/.cache/skill-scan/zh-dict.json`，再试 MyMemory，失败保留原文；译文明显不通时手动写入词典后重跑。
 - **GitHub API 未认证 60 次/小时**：仓库信息、目录树、SKILL.md 描述都有 12–24 小时缓存；限流时先用 `--no-browser` 或等重置，不要绕过限流。
-- **不下载源码做自评**：没有第三方安全分的技能标「需自检」即可，除非用户明确要求按「单个 skill 安全评测流程」第 4/5 步手工审查。
+- **不下载源码做自评**：没有第三方安全分的技能标「需自检」即可，除非用户明确要求按 `references/security-audit.md` 第 5/6 节手工审查。
 - 脚本对 skills.sh 审计结果按 `source/slug` 建索引，同名技能跨仓库不会串台；评分与页面不符时先怀疑缓存（`~/.cache/skill-scan/`）。

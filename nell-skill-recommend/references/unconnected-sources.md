@@ -22,6 +22,47 @@
 
 难度分布：**简单 5 个**（verified-skill、agentskills.cv、skillbay.sh、suedeai.directory、oathe.ai）、**中等 2 个**（skillsafe.ai、skillselion.com）、**难 3 个**（skillpi、skill-signal、tessl）、**阻塞 1 个**（ModelsAtlas）。
 
+> 上表是第一轮发现（`web_search` 搜出来的新站）。第二轮把手写清单 `skill-数据源.md` 里的站点也登记进来了，共 8 个，见文末「第二轮登记的 8 个」。
+
+## 第二轮登记的 8 个（来自手写清单 skill-数据源.md）
+
+| 源 | 类别 | 未接入原因 | 简单接入方案 | 难度 | 方案已实测 |
+|---|---|---|---|---|---|
+| MCP Skills | 第三方打分 | 登记时只探了首页，没翻 llms.txt 与公开数据集 | `GET /data/latest.json`（3,484 行静态数据集）+ `GET /api/gate/<owner>/<repo>`（单仓门禁判定） | 简单 | ✅ |
+| AgentGid | 热门榜单 | 登记时只探了首页 | `GET https://agentgid.com/app/api/search.md?q=<关键词>` → 直接返回 Markdown | 简单 | ✅ |
+| SkillHub CN | 热门榜单 | 中文站，CLI 需注册不装；未确认公开接口 | 先翻 llms.txt 确认有无公开搜索接口 / 静态数据集 | 中等 | ✅（llms.txt 200） |
+| MrTechKing | 热门榜单 / 第三方打分 | llms.txt 全是博客，没有 skill 搜索接口 | 只能解析榜单页 HTML | 难 | ✅（确认无接口） |
+| thereisanagentforthis | 第三方打分 | 主体是 agent/API 目录，聚合页是 HTML | 只能解析 /agent/clawhub 的情感倾向页，弱口碑信号 | 难 | ✅（确认只有 HTML） |
+| OpenClaw Directory | 热门榜单 | /skills 实测 404，站点其实是指南/博客 | 建议从清单移除（非 skill 源） | 难 | ✅（确认无 skills 页） |
+| SkillEmall | 第三方打分 | 访问不稳：探活 fetch aborted，复测一次 200 后又超时 | 先确认可达与有无公开 API | 阻塞 | ✅（确认不稳） |
+| Skill Registry | 热门榜单 | 两次请求都 http=000 连不上，站点自述稳定性差 | 先确认域名是否还活着 | 阻塞 | ✅（确认连不上） |
+
+### MCP Skills —— 简单，接口已实测
+
+- **方案**（2026-12-31 实测）：
+  - `GET https://mcpskills.io/data/latest.json` → 静态数据集，`rows` 3,484 条，字段 `key / repo / package / composite / tier / mode / license / stars / forks / description`；
+  - `GET https://mcpskills.io/api/gate/<owner>/<repo>` → `{proceed, reason, tier, composite, verified, page_url, scored_at, algorithm_version}`。实测 `anthropics/skills` → `proceed:false`、`reason:"Blocked: no license"`、`composite:6.4`；
+  - 免费档 10 次扫描/天，批量跑要限速。
+- **口径提醒**：它把「没有许可证」直接判成 Blocked，和 skills.sh 五家的口径不一样。按评分规则**取最差、不做平均**；但要在页面上注明是它自己的判定，不要让人以为是五家共识。
+
+### AgentGid —— 简单，接口已实测
+
+- **方案**：`GET https://agentgid.com/app/api/search.md?q=<关键词>` → 直接返回 Markdown 搜索结果（无 JS、无鉴权）；每张卡片还有 `<路径>/agent.md` 的静态 Markdown；另有 MCP 服务（`find_skills(query)`）。
+- **注意**：它是 agent / MCP / API / 模型混合目录，接入时只取 skill 卡片，别把模型价格之类混进 skill 榜。
+
+### SkillHub CN —— 中等
+
+- 9.8 万 skill、宣称 100% 安全准入（腾讯云科恩实验室扫描）+ 实名认证。CLI 需注册，按规则**不装**，只能走网页/API。
+- `https://skillhub.cn/llms.txt` 实测 200，先确认它有没有公开搜索接口或静态数据集，再决定要不要写适配器。
+
+### 其余四个的结论
+
+- **MrTechKing**：llms.txt 里全是博客与工具测评，没有 skill 搜索接口；跟 skills.sh / Linkly 的安装量口径高度重叠，建议排最后。
+- **thereisanagentforthis**：不是 skill 打分站，是 agent/API 目录；`/agent/clawhub` 把 X 上的讨论做情感倾向汇总，只能当弱口碑信号，且对「没人讨论过的 skill」没有覆盖。
+- **OpenClaw Directory**：`/skills` 实测 404，站点实际是 OpenClaw 指南/博客（`/guides`、`/blog`），建议从清单里移除或标「非 skill 源」。
+- **SkillEmall**：访问不稳（一次 200、一次超时）。它主打 Process rating 十项参数 + Safety/Quality 拆分，如果接口能稳定拿到，价值很高，值得等它稳定。
+- **Skill Registry**：两次都连不上（http=000），先确认域名是否还活着。
+
 ## 逐个说明
 
 ### 1. verified-skill.com —— 简单，接口已实测

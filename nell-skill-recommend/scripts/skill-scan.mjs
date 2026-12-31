@@ -389,6 +389,46 @@ const UNCONNECTED_NOTES = {
     reason: 'Cloudflare 校验 403（首页与 /llms.txt 都是）；浏览器层 /search/?q= 路由等 3/5/8 秒都不回结果，搜索框交互不稳定，两条路都拿不到稳定数据。',
     approach: '暂缓。等站点开放公开 API 或挑战能稳定通过再写适配器；现在任何接入承诺都兑现不了，别写「已支持」。',
   },
+  'MCP Skills': {
+    ease: '简单', verified: true,
+    reason: '来自手写清单 skill-数据源.md，登记时按静态页探活，没翻它的 llms.txt 与公开数据集。',
+    approach: '有静态 JSON 数据集 + 单仓门禁接口（实测 2026-12-31）：GET https://mcpskills.io/data/latest.json → 3,484 行，字段 key/repo/package/composite/tier/mode/license/stars/forks/description；GET https://mcpskills.io/api/gate/<owner>/<repo> → {proceed, reason, tier, composite}（实测 anthropics/skills → proceed:false / reason「Blocked: no license」/ composite 6.4）。免费档 10 次扫描/天。注意口径差异：它把「无许可证」直接判 Blocked，与 skills.sh 五家不一致 —— 按现有规则取最差，不要平均。',
+  },
+  'AgentGid': {
+    ease: '简单', verified: true,
+    reason: '来自手写清单 skill-数据源.md，登记时只探了首页。',
+    approach: '有免 JS 的 Markdown 搜索接口（实测）：GET https://agentgid.com/app/api/search.md?q=<关键词> → 直接返回 Markdown 结果（无分页、无鉴权）；每张卡片还有 <路径>/agent.md 的静态 Markdown。另有 MCP 服务（find_skills(query)）。注意它是 agent/MCP/API/模型混合目录，接入时只取 skill 卡片，别把模型价格混进 skill 榜。',
+  },
+  'MrTechKing': {
+    ease: '难', verified: true,
+    reason: 'llms.txt 里全是博客与工具测评文章，没有 skill 搜索接口；安装量榜页是服务端渲染 HTML。',
+    approach: '只能解析 https://www.mrtechking.com/most-installed-ai-agent-skills-github 的 HTML（榜单 + 恶意软件扫描标注），每站一个解析器。价值一般：它跟 skills.sh / Linkly 的安装量口径高度重叠，建议放最后。',
+  },
+  'SkillHub CN': {
+    ease: '中等', verified: true,
+    reason: '中文站（9.8 万 skill，宣称 100% 安全准入 + 腾讯云科恩实验室扫描）；CLI 需注册，按规则不装，只能走网页/API，但登记时还没确认有没有公开 JSON 接口。',
+    approach: '先翻 https://skillhub.cn/llms.txt（实测 200）确认是否有公开搜索接口或静态数据集；若有，做一个 API 适配器并把「科恩实验室扫描结论」映射成安全分位。若没有公开接口，只能走浏览器层，且要评估合规与稳定性再决定。',
+  },
+  'thereisanagentforthis': {
+    ease: '难', verified: true,
+    reason: '站点主体是 agent / API 目录，不是 skill 打分站；/agent/clawhub 是把 X 上的公开讨论做情感倾向汇总的页面。',
+    approach: '只能解析该聚合页的 HTML，取它对 skill 的情感倾向（正/负/中性计数）当弱口碑信号，不参与安全分。价值有限，且它对「未被讨论过的 skill」没有覆盖。',
+  },
+  'SkillEmall': {
+    ease: '阻塞', verified: true,
+    reason: '本机访问不稳定：探活时 fetch aborted，复测有一次 200（287KB）随后又 000 超时。',
+    approach: '先确认可达性与是否有公开 API 再谈接入。它主打 Process rating 十项参数 + Safety/Quality 拆分，如果接口能稳定拿到，分项评分对「值不值得用」很有价值；现在只能等它稳定。',
+  },
+  'OpenClaw Directory': {
+    ease: '难', verified: true,
+    reason: '原以为有 /skills 列表页，实测 404；站点实际是 OpenClaw 的指南 / 博客站（/guides、/blog、/advertise），没有 skill 目录。',
+    approach: '与 skill 搜索无关，建议从数据源清单里移除或标「非 skill 源」；如果以后它真出 skill 列表再登记。',
+  },
+  'Skill Registry': {
+    ease: '阻塞', verified: true,
+    reason: '本机两次请求都直接连接失败（http=000），站点自身也标注「稳定性差」。',
+    approach: '先确认域名是否还活着（DNS/证书）再谈接入；如果只是偶发不可达，可等网络恢复后再探一次。在探活通过前不要写任何接入计划。',
+  },
 };
 
 function registryPath() { return join(CACHE_DIR, SOURCES_REGISTRY); }
