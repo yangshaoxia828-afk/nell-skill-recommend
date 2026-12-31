@@ -35,6 +35,7 @@ node scripts/skill-scan.mjs <关键词...> [选项]
 | `--sources-doc <file>` | 数据源清单文档输出路径 |
 | `--sources-check` | 只看已登记数据源与上次发现时间 |
 | `--out-dir <dir>` | **结构化输出**：按关键词分组写进一个目录（同一个关键词的产物放一个文件夹，见下节） |
+| `--conclusion <file>` | 把模型写的结论（markdown）渲染成结果页顶部的「结论」区块；每个关键词的独立页也会带上 |
 
 ### 数据源清单（registry）
 
@@ -164,6 +165,19 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - 单独重跑某一组：`node scripts/skill-scan.mjs "upwork proposal" --audit --out-dir <目录>/upwork-proposal`；
 - 已经跑过一次、只想改目录结构：加 `--render <结果.json> --out-dir <目录>`，**不重新检索**；
 - 目录名由关键词生成（保留中英文，其余压成短横线），同一次运行里若两组关键词同名会互相覆盖，改关键词或改目录名即可。
+
+## 结论区块（`--conclusion`）
+
+模型在第 4 步的综合判断不要只写在聊天里，落成 markdown 文件传进来：
+
+```bash
+node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --conclusion 结论.md --open
+```
+
+- 渲染位置：页面顶部、「搜索关键词」之前（总览页与每个关键词的独立页都会有）；
+- 支持的 Markdown：`###` 小标题、`-`/`1.` 列表、表格、`**加粗**`、`` `代码` ``、`[文字](链接)`、`---` 分隔线；
+- 同时写进 `扫描结果.md`（各关键词分组页里也有一份）与 `结果.json` 的 `conclusion` 字段；
+- 结论是「模型综合判断」，页面会明确标注它不是评分——评分只反映安全与口碑，不代表贴合需求。
 
 ## 数据源新鲜度检查（检索前自动跑）
 

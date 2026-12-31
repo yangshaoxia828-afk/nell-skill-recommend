@@ -43,7 +43,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -57,6 +57,7 @@ let FRESH_DAYS = 7;
 let SOURCES_FILE = null;
 let SOURCES_DOC = null;
 let SOURCES_DROP = null;
+let CONCLUSION_FILE = null;
 let OUT_DIR = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -74,6 +75,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--sources') SOURCES_FILE = v;
     else if (a === '--sources-doc') SOURCES_DOC = v;
     else if (a === '--sources-drop') SOURCES_DROP = v;
+    else if (a === '--conclusion') CONCLUSION_FILE = v;
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -1987,6 +1989,68 @@ function serialiseReputation(rows) {
 }
 
 
+/** 迷你 Markdown → HTML：够写结论（标题/列表/表格/加粗/代码/链接/分隔线） */
+function mdToHtml(md) {
+  const inline = (t) => htmlEsc(t)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const out = [];
+  const lines = String(md || '').split(/\r?\n/);
+  let list = null;      // 'ul' | 'ol'
+  let table = null;     // 表头数组
+  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  const closeTable = () => {
+    if (table) {
+      const head = table.head; const rows = table.rows;
+      out.push(`<table class="concl"><thead><tr>${head.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      table = null;
+    }
+  };
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '');
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      if (/^[-: |]+$/.test(line.replace(/[|]/g, ''))) continue;   // 分隔行
+      closeList();
+      if (!table) { table = { head: cells, rows: [] }; }
+      else table.rows.push(cells);
+      continue;
+    }
+    closeTable();
+    if (!line.trim()) { closeList(); continue; }
+    const h = line.match(/^(#{2,4})\s+(.*)$/);
+    if (h) { closeList(); out.push(`<h3>${inline(h[2])}</h3>`); continue; }
+    if (/^\s*([-*])\s+/.test(line)) {
+      if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul'; }
+      out.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ''))}</li>`); continue;
+    }
+    const o = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (o) {
+      if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol'; }
+      out.push(`<li>${inline(o[1])}</li>`); continue;
+    }
+    if (/^\s*(---|\*\*\*)\s*$/.test(line)) { closeList(); out.push('<hr>'); continue; }
+    closeList();
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  closeList(); closeTable();
+  return out.join('\n');
+}
+
+/** 读模型写的结论文件（markdown），渲染成页面顶部的「结论」区块 */
+function readConclusion(file) {
+  if (!file) return null;
+  try {
+    const md = readFileSync(file, 'utf8');
+    if (!md.trim()) return null;
+    return { file, md, html: mdToHtml(md) };
+  } catch (e) {
+    console.error(`⚠️ 结论文件读不了，已忽略：${file}（${e.message}）`);
+    return null;
+  }
+}
+
 function htmlEsc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
@@ -2051,6 +2115,15 @@ const HTML_STYLE = `
   table{width:100%;border-collapse:collapse;font-size:13px}
   th{font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--ink-3);text-align:left;padding:8px 10px;border-bottom:1px solid var(--ink);white-space:nowrap}
   td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere;word-break:break-word}
+  .conclbody{font-size:14px;line-height:1.75;color:var(--ink-2)}
+  .conclbody h3{font-family:var(--serif);font-size:17px;margin:16px 0 6px}
+  .conclbody ul,.conclbody ol{margin:6px 0 12px;padding-left:22px}
+  .conclbody li{margin:4px 0}
+  .conclbody p{margin:8px 0}
+  .conclbody code{font-family:var(--mono);font-size:12px;background:var(--paper-2);padding:1px 5px;border-radius:3px}
+  .conclbody strong{color:var(--ink)}
+  .conclbody hr{border:none;border-top:1px solid var(--line);margin:16px 0}
+  table.concl{margin:8px 0 12px}
   table.srcfold{table-layout:fixed}
   table.srcfold th:nth-child(1),table.srcfold td:nth-child(1){width:13%}
   table.srcfold th:nth-child(2),table.srcfold td:nth-child(2){width:26%}
@@ -2118,7 +2191,7 @@ const HTML_STYLE = `
   }
 `;
 
-function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null, srcInfo = null) {
+function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null, srcInfo = null, conclusion = null) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const top = sorted.slice(0, 10);
   const rest = sorted.slice(10);
@@ -2215,6 +2288,12 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
       ${kwInfo.requirement ? `<p class="note">当前需求：${htmlEsc(kwInfo.requirement)}${kwInfo.core && kwInfo.core.length ? `（核心词：${htmlEsc(kwInfo.core.join('、'))}）` : ''}</p>` : ''}
     </details>` : '';
 
+  const conclusionSection = conclusion && conclusion.html ? `<section id="conclusion">
+    <div class="sec-head"><h2>结论</h2><span class="n">模型综合判断 · 非评分</span></div>
+    <div class="conclbody">${conclusion.html}</div>
+    <p class="note">这一节是模型对本次结果的解读（哪些真值得装、哪些是同分噪声、怎么组合用），与下面的评分表是两回事——分数只反映安全与口碑，不代表贴合你的需求。</p>
+  </section>` : '';
+
   const kwSection = kwInfo ? `<section id="keywords">
       <div class="sec-head"><h2>搜索关键词</h2><span class="n">${kwGroups.length} 组 · 清单文档 ${htmlEsc(kwInfo.docPath || '')}</span></div>
       ${kwGroups.length > 1 ? `<div class="kwbar">${kwChips}</div>
@@ -2231,6 +2310,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
 
   /* 左侧固定导航：按实际存在的区块生成，带条目数 */
   const navItems = [];
+  if (conclusion && conclusion.html) navItems.push({ href: '#conclusion', label: '结论', n: null });
   if (kwInfo) navItems.push({ href: '#keywords', label: '搜索关键词', n: kwGroups.length });
   navItems.push({ href: '#top10', label: 'TOP10 推荐', n: top.length });
   navItems.push({ href: '#others', label: '其余带安全分的技能', n: rest.length });
@@ -2329,6 +2409,7 @@ ${sidenav}
     <span><b>${pending.length}</b> 条待补安全评分</span>
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
+  ${conclusionSection}
   ${kwSection}
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
@@ -2658,7 +2739,7 @@ function curateSubset(curated, keys) {
 function writeStructuredOutput(opts) {
   const {
     dir, groups, analysisGroups = [], all = [], curated, auditRows, reputationRows,
-    freshRows = null, usage = null, docPath = '', cmd = '', requirement = '', core = [], keywordDoc = '', mergedHtml = '',
+    freshRows = null, usage = null, docPath = '', cmd = '', requirement = '', core = [], keywordDoc = '', mergedHtml = '', conclusion = null,
   } = opts;
   mkdirSync(dir, { recursive: true });
   const written = [];
@@ -2732,7 +2813,7 @@ function writeStructuredOutput(opts) {
       const gView = { ...g, best: true };
       const html = renderHtmlReputation(gRep, gCurated, g.label, {
         requirement, core, docPath: docRef, bestId: g.id, groups: [gView], cmd,
-      }, usage, freshRows, sourcesInfo());
+      }, usage, freshRows, sourcesInfo(), conclusion);
       const hPath = join(folder, '推荐页.html');
       writeFileSync(hPath, html);
       written.push(hPath);
@@ -2741,6 +2822,7 @@ function writeStructuredOutput(opts) {
     /* 扫描结果.md */
     const M = [];
     M.push(`# Skill 搜索结果 · ${g.label}`);
+    if (conclusion && conclusion.md) M.push(`\n## 结论（模型综合判断）\n\n${conclusion.md}\n`);
     M.push(`\n关键词：${g.label}　生成时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC`);
     if (requirement) M.push(`\n需求：${requirement}`);
     M.push(`\n命中：${g.hits || 0} 条　有第三方评分：${g.scored || 0} 条`);
@@ -2859,6 +2941,8 @@ async function main() {
     console.error(`  完成，${reputationRows.length} 条`);
   }
   let md = renderMarkdown(all, browserResults);
+  const conclusion = readConclusion(CONCLUSION_FILE);
+  if (conclusion) { console.error(`📝 已读入结论：${conclusion.file}`); md = `## 结论（模型综合判断）\n\n${conclusion.md}\n\n` + md; }
   md += renderCurate(curated, KEYWORDS[0]);
   if (auditRows) md += renderAudit(auditRows);
   if (reputationRows) md += renderReputation(reputationRows, KEYWORDS[0]);
@@ -2876,6 +2960,7 @@ async function main() {
       freshness: freshRows.map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
       source_registry: sourcesInfo(),
       curated: serialiseCurate(curated),
+      ...(conclusion ? { conclusion: conclusion.md } : {}),
       ...(auditRows ? { audit: serialiseAudit(auditRows) } : {}),
       ...(reputationRows ? { reputation: serialiseReputation(reputationRows) } : {}),
     }, null, 2));
@@ -2889,7 +2974,7 @@ async function main() {
     if (!reputationRows) {
       console.error('HTML 需要 --audit（会一起跑口碑与综合推荐）');
     } else {
-      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo()));
+      writeFileSync(HTML_OUT, renderHtmlReputation(reputationRows, curated, KEYWORDS[0], null, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo(), conclusion));
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -2978,9 +3063,11 @@ function renderOnly() {
 
   const keyword = (kwinfo && kwinfo.bestLabel) || (Array.isArray(data.keywords) ? data.keywords.join(' / ') : '');
   const freshRows = Array.isArray(data.freshness) ? data.freshness : null;
+  const conclusion = readConclusion(CONCLUSION_FILE) || (data.conclusion ? { file: '(来自 JSON)', md: data.conclusion, html: mdToHtml(data.conclusion) } : null);
+  if (conclusion) console.error(`📝 结论已加载：${conclusion.file}`);
   if (HTML_OUT) {
     try { mkdirSync(dirname(resolve(HTML_OUT)), { recursive: true }); } catch { /* 目录建不了就报错 */ }
-    writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage, freshRows, sourcesInfo()));
+    writeFileSync(HTML_OUT, renderHtmlReputation(rows, curated, keyword, kwInfo, usage, freshRows, sourcesInfo(), conclusion));
     console.error(`HTML 已重渲染 ${HTML_OUT}（来自 ${RENDER_FROM}，未重新检索）`);
     if (FLAGS.has('--open')) {
       console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
@@ -3016,7 +3103,7 @@ function renderOnly() {
       reputationRows: rows,
       freshRows, usage,
       docPath, cmd: '', requirement: (kwinfo && kwinfo.requirement) || '',
-      core: (kwinfo && kwinfo.core) || [], keywordDoc,
+      core: (kwinfo && kwinfo.core) || [], keywordDoc, conclusion,
       mergedHtml: HTML_OUT && existsSync(HTML_OUT) ? readFileSync(HTML_OUT, 'utf8') : '',
     });
     console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
@@ -3176,9 +3263,11 @@ async function mainKw() {
   // 7) 关键词清单补上实际命中数
   applySearchOutcome(freshRows, all, freshForced);
   printFreshness(freshRows, []);
+  const conclusion = readConclusion(CONCLUSION_FILE);
+  if (conclusion) console.error(`\n📝 已读入结论：${conclusion.file}`);
   const docCmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
     + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`
-    + `${OUT_DIR ? ` --out-dir ${OUT_DIR}` : ''}`;
+    + `${OUT_DIR ? ` --out-dir ${OUT_DIR}` : ''}${CONCLUSION_FILE ? ` --conclusion ${CONCLUSION_FILE}` : ''}`;
   const keywordDoc = renderKeywordDoc(kw, analysis, {
     cmd: docCmd,
     hits: groupViews.map((v) => ({ id: v.id, label: v.label, hits: v.hits, scored: v.scored })),
@@ -3188,6 +3277,7 @@ async function mainKw() {
 
   // 8) 输出
   let md = `\n## 关键词清单　需求：${kw.requirement || '（未填写）'}\n\n`;
+  if (conclusion) md += `\n## 结论（模型综合判断）\n\n${conclusion.md}\n`;
   md += `| 组 | 关键词 | 分析分 | 命中 | 结论 |\n|----|--------|--------|------|------|\n`;
   for (const v of groupViews) {
     md += `| ${v.id} | ${v.label} | ${v.score} | ${v.hits} | ${v.best ? '**选中（已完整搜索）**' : '备选（可切换）'} |\n`;
@@ -3219,6 +3309,7 @@ async function mainKw() {
         })),
       },
       keywords_searched: all.map((s) => ({ keyword: s.keyword, groupId: s.groupId, source: s.source, count: s.items.length, note: s.note || '' })),
+      ...(conclusion ? { conclusion: conclusion.md } : {}),
       usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
       freshness: freshRows.map((r) => ({ source: r.source, mode: r.mode, detail: r.detail, ageDays: r.ageDays, state: r.state })),
       sources: all, browser: browserResults,
@@ -3239,7 +3330,7 @@ async function mainKw() {
       const mergedHtml = renderHtmlReputation(reputationRows, curated, best.label, {
         requirement: kw.requirement, core: kw.core, docPath, bestId: best.id,
         groups: groupViews, cmd: docCmd,
-      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo());
+      }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo(), conclusion);
       writeFileSync(HTML_OUT, mergedHtml);
       console.error(`HTML 已写入 ${HTML_OUT}`);
       if (FLAGS.has('--open')) {
@@ -3254,7 +3345,7 @@ async function mainKw() {
       analysisGroups: analysis.groups,
       all, curated, auditRows, reputationRows,
       freshRows, usage: usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)),
-      docPath, cmd: docCmd, requirement: kw.requirement, core: kw.core, keywordDoc,
+      docPath, cmd: docCmd, requirement: kw.requirement, core: kw.core, keywordDoc, conclusion,
       mergedHtml: HTML_OUT && reputationRows ? readFileSync(HTML_OUT, 'utf8') : '',
     });
     console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
