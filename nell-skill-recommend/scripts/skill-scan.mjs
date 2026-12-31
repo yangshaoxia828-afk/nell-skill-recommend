@@ -439,16 +439,26 @@ function sourcesInfo() {
   const days = reg.lastDiscovery
     ? Math.floor((Date.now() - Date.parse(`${reg.lastDiscovery}T00:00:00Z`)) / 864e5)
     : null;
-  // 合并「未接入原因 + 简单接入方案」：优先 registry 里手写的字段，其次脚本内置表
+  // 合并「未接入原因 + 简单接入方案」：
+  // 优先级 = 已人工核实的手写结论 > 自动探活派生 > 未核实的手写结论
   const discovered = (reg.discovered || []).map((d) => {
     const n = UNCONNECTED_NOTES[d.name] || UNCONNECTED_NOTES[d.name.toLowerCase()] || {};
-    const pick = (a, b) => (d[a] !== undefined && d[a] !== null && d[a] !== '' ? d[a] : b);
+    const a = d.autoNote || {};
+    const pick = (field, fallback) => (d[field] !== undefined && d[field] !== null && d[field] !== '' ? d[field] : fallback);
+    const manualVerified = n.verified === true;
+    const reason = manualVerified ? (n.reason || a.reason) : (a.reason || n.reason);
+    const approach = manualVerified ? (n.approach || a.approach) : (a.approach || n.approach);
+    const ease = manualVerified ? (n.ease || a.ease) : (a.ease || n.ease);
     return {
       ...d,
-      reason: pick('reason', n.reason || '（未记录原因）'),
-      approach: pick('approach', n.approach || ''),
-      ease: pick('ease', n.ease || ''),
-      verified: pick('verified', n.verified),
+      reason: pick('reason', reason || '（未记录原因）'),
+      approach: pick('approach', approach || ''),
+      ease: pick('ease', ease || ''),
+      verified: manualVerified,
+      autoEase: a.ease || '',
+      autoReason: a.reason || '',
+      autoApproach: a.approach || '',
+      evidence: a.evidence || [],
     };
   });
   return {
@@ -511,6 +521,170 @@ async function probeEndpoint(url, kw, declaredKind = 'unknown') {
   }
 }
 
+/** 取 URL 的 origin */
+function originOf(u) {
+  try { return new URL(u).origin; } catch { return ''; }
+}
+
+/** 自动探测时尝试的常见公开入口（相对路径） */
+const AUTO_PROBE_PATHS = [
+  '/llms.txt',            // 站点结构说明：llms.txt 约定
+  '/openapi.json',        // OpenAPI 描述
+  '/.well-known/api-catalog',
+  '/api/skills',
+  '/api/v1/skills',
+  '/api/search',
+  '/api',
+];
+
+/** 轻量抓一个地址：状态码 / 内容类型 / 是否 JSON / 关键词是否出现在正文 */
+async function fetchProbe(url, kw, timeoutMs = 7000) {
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json,text/plain,text/html,*/*' } });
+    clearTimeout(t);
+    const ct = (r.headers.get('content-type') || '').split(';')[0].trim();
+    const text = await r.text();
+    const json = /^\s*[[{]/.test(text) && r.ok;
+    return {
+      url, status: r.status, ok: r.ok, ct, size: text.length, json,
+      keywordHit: kw ? new RegExp(kw, 'i').test(text) : false,
+      error: '',
+      text: text.length <= 400000 ? text : '',
+    };
+  } catch (e) {
+    return { url, status: 0, ok: false, ct: '', size: 0, json: false, keywordHit: false, error: e.name === 'AbortError' ? '超时' : '连接失败', text: '' };
+  }
+}
+
+/** 从 llms.txt 里挑出可能的数据接口地址：数据文件优先，页面路径靠后 */
+function extractEndpoints(text) {
+  const scored = new Map();
+  const push = (u) => {
+    const s = String(u || '').trim().replace(/[.,;:)\]]+$/, '');
+    if (!s || scored.has(s)) return;
+    if (/\.(png|jpe?g|gif|svg|webp|css|ico|woff2?|ttf|mp4|webm)$/i.test(s)) return;
+    if (!/(api|search|skills|data|index|rating|review|score|\.json|\.ndjson|\.csv|\.tsv|\.txt|\.md)/i.test(s)) return;
+    let w = 0;
+    if (/\.(json|ndjson|csv|tsv)(\?|$)/i.test(s)) w += 5;          // 静态数据集：最值钱
+    else if (/\/data\//i.test(s)) w += 4;
+    else if (/\/api\//i.test(s)) w += 3;
+    else if (/\.md$|\.txt$/i.test(s)) w += 1;
+    if (/\.(json|ndjson|csv|tsv|md|txt)(\?|$)/i.test(s)) w += 2;   // 带扩展名
+    if (/\/$/.test(s)) w -= 2;                                      // 目录/页面路径价值低
+    scored.set(s, w);
+  };
+  for (const m of (text.match(/https?:\/\/[^\s"'`<>)\]]+/g) || [])) push(m);
+  for (const m of (text.match(/(?:^|[\s(`"'])(\/[A-Za-z0-9._~%/-]+[A-Za-z0-9._~%/?=&{}-]*)/g) || [])) push(m[1]);
+  return [...scored.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([u]) => u);
+}
+
+/** 对一个站的 origin 批量试常见公开入口，并顺着 llms.txt 挖接口 */
+async function autoProbe(origins, kw) {
+  const out = [];
+  for (const origin of origins) {
+    const fixed = await Promise.all(AUTO_PROBE_PATHS.map((p) => fetchProbe(origin + p, kw)));
+    out.push(...fixed);
+    const llmsRes = fixed.find((p) => /llms\.txt$/.test(p.url) && p.ok && p.text);
+    if (llmsRes) {
+      const eps = extractEndpoints(llmsRes.text);
+      const derived = await Promise.all(eps.map((u) => fetchProbe(u.startsWith('http') ? u : origin + u, kw)));
+      out.push(...derived);
+    }
+  }
+  return out;
+}
+
+/**
+ * 从探活结果派生「为什么没接 + 怎么接 + 难度」。
+ * 规则全部基于实测，不猜；手写备注（UNCONNECTED_NOTES）优先级更高。
+ */
+function deriveAuto({ probes = [], auto = [] }) {
+  const evidence = [];
+  let ease = '';
+  let reason = '';
+  let approach = '';
+
+  const declaredOk = probes.find((p) => p.ok);
+  const declaredJson = probes.find((p) => p.json && p.ok);
+  const declaredJsonHit = probes.find((p) => p.json && p.ok && p.keywordHit);
+  const declaredBlocked = probes.find((p) => p.status === 403);
+  const declaredMissing = probes.find((p) => p.status === 404);
+  const declaredDead = probes.find((p) => p.status === 0);
+
+  // 猜测路径上的 403 多数是 WAF 拦「不像首页的路径」，不能据此判定整站反爬：
+  // 只有「登记的入口就是 403」或「所有探测全 403」才算反爬。
+  const allBlocked = [...probes, ...auto].every((p) => p.status === 403 || p.status === 0) && [...probes, ...auto].length > 0;
+  const blocked = declaredBlocked || (allBlocked ? (auto.find((p) => p.status === 403) || auto.find((p) => p.status === 0)) : null);
+
+  const fixedJson = auto.filter((p) => p.ok && p.json);
+  const llms = auto.find((p) => p.ok && /llms\.txt$/.test(p.url));
+  const openapi = auto.find((p) => p.ok && /(openapi\.json|api-catalog)/.test(p.url));
+  // 从 llms.txt 挖到的、能按关键词命中的接口（JSON / Markdown / CSV 都算）
+  const dataHit = auto.find((p) => p.ok && p.size > 40 && p.keywordHit && !/llms\.txt$/.test(p.url));
+  const llmsJson = fixedJson.find((p) => !/(openapi|api-catalog)/.test(p.url));
+  // 静态数据集（.json / .ndjson / .csv / .tsv）：下载到本地再过滤，是最省事的接法
+  const dataset = auto.find((p) => p.ok && /\.(json|ndjson|csv|tsv)(\?|$)/i.test(p.url) && !/(openapi|api-catalog|llms\.txt)/i.test(p.url));
+
+  if (declaredJsonHit) {
+    ease = '简单';
+    reason = '登记的端点就是 JSON 接口且关键词能过滤，但还没写适配器函数';
+    approach = `直接用 ${declaredJsonHit.url}（实测返回 JSON，关键词命中 ${declaredJsonHit.count ?? '—'} 条）`;
+  } else if (llmsJson) {
+    ease = '简单';
+    reason = `自动探测发现公开 JSON 接口（${llmsJson.url.replace(/^https?:\/\//, '')}），之前没登记`;
+    approach = `按 ${llmsJson.url} 写适配器（关键词过滤参数未验证，先试 ?q= / ?search=）`;
+  } else if (openapi) {
+    ease = '简单';
+    reason = `站点公开 API 描述（${openapi.url.replace(/^https?:\/\//, '')}），但还没实现适配器`;
+    approach = `按 ${openapi.url} 的 OpenAPI 描述实现取数函数`;
+  } else if (dataset) {
+    ease = '简单';
+    reason = `站点提供静态数据集（${dataset.url.replace(/^https?:\/\//, '')}），整份拉下来就能本地过滤`;
+    approach = `拉 ${dataset.url} 到本地缓存（注意体积：${(dataset.size / 1024 / 1024).toFixed(1)}MB），按关键词本地过滤`;
+  } else if (dataHit) {
+    ease = '简单';
+    reason = `站点文档里给出的数据端点可直接取到含关键词的数据（${dataHit.url.replace(/^https?:\/\//, '')}），只是格式不是 JSON`;
+    approach = `用 ${dataHit.url} 取数并按其格式解析（实测正文含关键词，${dataHit.ct || '未知类型'}）`;
+  } else if (llms) {
+    ease = '中等';
+    reason = '页面可达，但自动探测没找到可直接取的数据接口；站点提供了 llms.txt（机器可读结构说明）';
+    approach = `读 ${llms.url} 找公开接口或静态数据集，再决定怎么接`;
+  } else if (declaredDead) {
+    ease = '阻塞';
+    reason = `站点不可达（${declaredDead.error || `HTTP ${declaredDead.status}`}）`;
+    approach = '先确认域名是否还活着（DNS / 证书 / 是否换站），通了再谈接入';
+  } else if (blocked) {
+    ease = '中等';
+    reason = '反爬：直接请求被拒（HTTP 403）';
+    approach = '走浏览器层（playwright）读页面 DOM，当日缓存一次快照，失败即跳过';
+  } else if (declaredMissing && !declaredOk) {
+    ease = '难';
+    reason = '登记的路径返回 404（站点结构可能不同，或本来就不是 skill 源）';
+    approach = '重新定位它的列表页 / 接口路径，确认是 skill 源再登记';
+  } else if (declaredOk) {
+    ease = '难';
+    reason = '页面可达，但自动探测没找到公开数据接口（llms.txt / openapi.json / api/skills / api/v1/skills 均未命中）';
+    approach = '写该站专用的 HTML 解析器；必须带「解析失败即跳过」的降级';
+  }
+
+  const ev = [];
+  if (declaredJsonHit) ev.push(`${declaredJsonHit.url.replace(/^https?:\/\//, '')} JSON 命中`);
+  if (dataset) ev.push(`静态数据集：${dataset.url.replace(/^https?:\/\//, '')}`);
+  if (llmsJson) ev.push(`自动发现 JSON：${llmsJson.url.replace(/^https?:\/\//, '')}`);
+  if (openapi) ev.push('有 OpenAPI 描述');
+  if (dataHit) ev.push(`文档里的数据端点可用：${dataHit.url.replace(/^https?:\/\//, '')}`);
+  if (llms) ev.push('llms.txt 200');
+  if (blocked) ev.push('403 反爬');
+  if (declaredDead) ev.push('不可达');
+  if (declaredMissing && !declaredOk) ev.push('路径 404');
+  if (!ev.length && declaredOk) ev.push('仅静态 HTML');
+  evidence.push(...ev);
+
+  return { ease, reason, approach, evidence };
+}
+
 /** 登记候选源：探活后写进 registry */
 async function registerSources(file, docPath, kw) {
   let data;
@@ -538,10 +712,17 @@ async function registerSources(file, docPath, kw) {
       probes.push({ ...pr, declaredKind: ep.kind || 'unknown' });
       console.error(`    ${pr.ok ? '✅' : '⚠️ '} ${pr.url}\n       ${pr.note}${pr.count !== null ? ` · 命中 ${pr.count} 条` : ''}`);
     }
+    /* 自动探测：这个站有没有公开接口 / llms.txt / OpenAPI 描述 */
+    const origins = [...new Set([...c.endpoints.map((e) => originOf(e.url)), originOf(c.url)].filter(Boolean))].slice(0, 2);
+    const auto = await autoProbe(origins, kw);
+    const derived = deriveAuto({ probes, auto });
+    console.error(`    🔎 自动探测：${derived.ease || '未知'}　${derived.evidence.join(' · ') || '无额外线索'}`);
     const best = probes.find((p) => p.ok) || probes[0] || null;
     results.push({
       ...c,
       probes,
+      auto,
+      autoNote: derived,
       kind: best ? (best.declaredKind !== 'unknown' ? best.declaredKind : best.kind) : 'unknown',
       status: probes.some((p) => p.ok) ? '可达' : (probes.length ? '需人工确认' : '未探活'),
     });
@@ -567,16 +748,21 @@ async function registerSources(file, docPath, kw) {
     const L = [];
     L.push('# 数据源清单');
     L.push(`\n上次发现：${reg.lastDiscovery}　（节奏：每 ${DISCOVERY_DAYS} 天一次）`);
+    L.push('\n> 「自动判定」由脚本探活派生：每次跑 `--sources` 重新探测并刷新，无需手工维护。');
     L.push('\n## 已接入的源（脚本内置适配器）');
     L.push('\n| 源 | 类别 | 取数方式 |');
     L.push('|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     L.push('\n## 本次登记的候选');
-    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 |');
-    L.push('|----|------|------|------|------|------------|------------|------|');
+    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 | 自动判定 | 探测证据 |');
+    L.push('|----|------|------|------|------|------------|------------|------|---------|---------|');
     for (const r of results) {
       const n = UNCONNECTED_NOTES[r.name] || UNCONNECTED_NOTES[r.name.toLowerCase()] || {};
-      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(n.reason || '').replace(/\|/g, '/')} | ${(n.approach || '').replace(/\|/g, '/')} | ${n.ease || ''} |`);
+      const a = r.autoNote || {};
+      const reason = n.reason || a.reason || '';
+      const approach = n.approach || a.approach || '';
+      const ease = (n.verified ? n.ease : (a.ease || n.ease)) || '';
+      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(reason || '').replace(/\|/g, '/')} | ${(approach || '').replace(/\|/g, '/')} | ${ease} | ${a.ease || '—'} | ${(a.evidence || []).join(' · ').replace(/\|/g, '/')} |`);
     }
     L.push(`\n新站（此前未登记）**${fresh.length}** 个：${fresh.map((f) => f.name).join('、') || '无'}`);
     writeFileSync(docPath, L.join('\n'));
@@ -1764,7 +1950,13 @@ const HTML_STYLE = `
   /* tables */
   table{width:100%;border-collapse:collapse;font-size:13px}
   th{font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--ink-3);text-align:left;padding:8px 10px;border-bottom:1px solid var(--ink);white-space:nowrap}
-  td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+  td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere;word-break:break-word}
+  table.srcfold{table-layout:fixed}
+  table.srcfold th:nth-child(1),table.srcfold td:nth-child(1){width:13%}
+  table.srcfold th:nth-child(2),table.srcfold td:nth-child(2){width:26%}
+  table.srcfold th:nth-child(3),table.srcfold td:nth-child(3){width:30%}
+  table.srcfold th:nth-child(4),table.srcfold td:nth-child(4){width:8%}
+  table.srcfold th:nth-child(5),table.srcfold td:nth-child(5){width:23%}
   td.n,th.n{text-align:right;font-family:var(--mono)}
   td a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
   td a:hover{color:var(--accent-ink)}
@@ -1983,18 +2175,21 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     </table>
     ${srcInfo.discovered.length ? `<details>
       <summary>为什么这 ${srcInfo.discovered.length} 个「已发现未接」的源还没接？（未接入原因 + 简单接入方案）</summary>
-      <table>
-        <thead><tr><th>源</th><th>未接入原因</th><th>简单接入方案</th><th>难度</th></tr></thead>
+      <table class="srcfold">
+        <thead><tr><th>源</th><th>未接入原因</th><th>简单接入方案</th><th>难度</th><th>自动探测</th></tr></thead>
         <tbody>
         ${srcInfo.discovered.map((d) => `<tr>
           <td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}</td>
           <td class="small">${htmlEsc(d.reason || '')}</td>
           <td class="small">${htmlEsc(d.approach || '—')}</td>
           <td><span class="tag ${d.ease === '简单' ? 'good' : (d.ease === '阻塞' ? 'warn' : '')}">${htmlEsc(d.ease || '—')}</span></td>
+          <td class="small">${d.evidence && d.evidence.length
+            ? `${htmlEsc(d.evidence.join(' · '))}<br><span class="tag">自动判定：${htmlEsc(d.autoEase || '—')}</span>`
+            : '<span class="tag warn">未自动探测</span>'}</td>
         </tr>`).join('')}
         </tbody>
       </table>
-      <p class="note">「已发现未接」= 登记过但脚本里还没有适配器函数，不是配置能解决的。接入要在 <code>skill-scan.mjs</code> 里写一个适配器；难度「简单」的 5 个源本轮已实测过接口可直接用，「阻塞」的一个目前拿不到稳定数据。</p>
+      <p class="note">「已发现未接」= 登记过但脚本里还没有适配器函数，不是配置能解决的。接入要在 <code>skill-scan.mjs</code> 里写一个适配器；「自动探测」列是每次跑 <code>--sources</code> 重新探测得到的结论（llms.txt / openapi.json / api/skills / api/v1/skills 等公开入口），与手写结论冲突时以「已人工核实」为准。</p>
     </details>` : ''}
     <p class="note">上次数据源发现：${srcInfo.lastDiscovery || '从未'}${srcInfo.ageDays !== null ? `（距今 ${srcInfo.ageDays} 天）` : ''}${srcInfo.overdue ? '　—　已超过一周，该跑一次「数据源发现」了' : ''}。发现步骤独立执行，用 <code>references/discovery-prompts.md</code> 里的提示词搜索新站，再登记进清单。</p>
   </section>` : '';

@@ -6,12 +6,12 @@
       "name": "oathe.ai",
       "url": "https://oathe.ai",
       "category": "第三方打分",
-      "note": "verdict 四档（SAFE/CAUTION/DANGEROUS/MALICIOUS）+ trust score + 安装建议；有 /report/<owner>/<repo> 审计报告页。实测：curl 直连被拒（403/断连），浏览器层偶尔能打开但搜索框交互不稳定，暂未接入",
+      "note": "审计层接口按仓库 slug 查（不支持关键词搜索）；站点另有 /openapi.json。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://oathe.ai/skills",
+          "url": "https://audit-engine.oathe.ai/api/skill/{owner}/{repo}/summary",
           "method": "GET",
-          "kind": "browser"
+          "kind": "api"
         }
       ]
     },
@@ -45,12 +45,12 @@
       "name": "agentskills.cv",
       "url": "https://agentskills.cv",
       "category": "人工评价",
-      "note": "社区 5 星评分 + 文字评论（部分评论者是 agent）。实测：页面 200 可达",
+      "note": "JSON 接口，q 过滤实测有效。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://agentskills.cv/docs/agent-skills",
+          "url": "https://agentskills.cv/api/skills?q={kw}",
           "method": "GET",
-          "kind": "html"
+          "kind": "api"
         }
       ]
     },
@@ -58,12 +58,12 @@
       "name": "skillsafe.ai",
       "url": "https://skillsafe.ai",
       "category": "第三方打分",
-      "note": "逐条扫描报告（PI/EX/TT/RA/YR 规则编号 + 严重度）。实测：页面 200 可达",
+      "note": "公开搜索接口；注意 api 域 robots.txt 只放行 5 个 UA。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://skillsafe.ai/",
+          "url": "https://api.skillsafe.ai/v1/skills/search?q={kw}",
           "method": "GET",
-          "kind": "html"
+          "kind": "api"
         }
       ]
     },
@@ -110,12 +110,12 @@
       "name": "verified-skill.com",
       "url": "https://verified-skill.com",
       "category": "第三方打分",
-      "note": "三级认证 + quality score。实测：页面 200 可达",
+      "note": "JSON 接口，search 参数真过滤（q 不过滤）。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://verified-skill.com/",
+          "url": "https://verified-skill.com/api/v1/skills?search={kw}&limit=100",
           "method": "GET",
-          "kind": "html"
+          "kind": "api"
         }
       ]
     },
@@ -136,12 +136,12 @@
       "name": "skillbay.sh",
       "url": "https://skillbay.sh",
       "category": "人工评价",
-      "note": "人工策展（每条由本人审过），上架量小。实测：页面 200 可达",
+      "note": "JSON 接口，q/category/free/limit 参数。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://skillbay.sh/",
+          "url": "https://skillbay.sh/api/v1/skills?q={kw}",
           "method": "GET",
-          "kind": "html"
+          "kind": "api"
         }
       ]
     },
@@ -149,12 +149,17 @@
       "name": "AgentGid",
       "url": "https://agentgid.com/",
       "category": "热门榜单",
-      "note": "安装量分布研究。实测待探活",
+      "note": "免 JS 的 Markdown 搜索接口 /app/api/search.md?q=（返回 Markdown）；另有 /api/mcp.json、/api/apis.json 静态数据集。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://agentgid.com/",
+          "url": "https://agentgid.com/app/api/search.md?q={kw}",
           "method": "GET",
           "kind": "html"
+        },
+        {
+          "url": "https://agentgid.com/api/mcp.json",
+          "method": "GET",
+          "kind": "api"
         }
       ]
     },
@@ -227,12 +232,17 @@
       "name": "MCP Skills",
       "url": "https://mcpskills.io/",
       "category": "第三方打分",
-      "note": "Trust score：Alive / Legit / Solid / Usable 四维。实测待探活",
+      "note": "静态数据集 /data/latest.json（3,484 行）+ 单仓门禁 /api/gate/{owner}/{repo}（免费档 10 次/天）。实测 2026-12-31",
       "endpoints": [
         {
-          "url": "https://mcpskills.io/",
+          "url": "https://mcpskills.io/data/latest.json",
           "method": "GET",
-          "kind": "html"
+          "kind": "api"
+        },
+        {
+          "url": "https://mcpskills.io/api/gate/{owner}/{repo}",
+          "method": "GET",
+          "kind": "api"
         }
       ]
     },
