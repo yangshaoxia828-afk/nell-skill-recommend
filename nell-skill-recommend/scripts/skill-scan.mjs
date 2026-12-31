@@ -309,18 +309,18 @@ const DISCOVERY_DAYS = 7;                  // 发现节奏：一周一次
 
 /** 已接入的源（脚本内置的适配器 + 说明） */
 const BUILTIN_SOURCES = [
-  { name: 'skills.sh 搜索 API', category: '热门榜单', kind: 'api', status: '已接入' },
-  { name: 'ClawHub 搜索 API', category: '热门榜单', kind: 'api', status: '已接入' },
-  { name: 'KillerSkills', category: '热门榜单 / 第三方打分', kind: 'browser', status: '已接入' },
-  { name: 'Linkly 跨源 CSV', category: '热门榜单', kind: 'snapshot', status: '已接入' },
-  { name: 'skillmd.com', category: '热门榜单 / 人工评价 / 第三方打分', kind: 'api', status: '已接入' },
-  { name: 'claudeskills.club 榜单', category: '热门榜单', kind: 'html', status: '已接入' },
-  { name: 'LobeHub', category: '热门榜单 / 人工评价', kind: 'browser', status: '已接入' },
-  { name: 'TopRank Skills', category: '热门榜单', kind: 'browser', status: '已接入' },
-  { name: 'Skill Leaderboard', category: '热门榜单', kind: 'browser', status: '已接入' },
-  { name: 'GitHub API', category: '人工评价', kind: 'api', status: '已接入' },
-  { name: 'SkillsReview', category: '人工评价', kind: 'api', status: '已接入' },
-  { name: 'skills.sh 五家审计', category: '第三方打分', kind: 'api', status: '已接入' },
+  { name: 'skills.sh 搜索 API', url: 'https://skills.sh', category: '热门榜单', kind: 'api', status: '已接入' },
+  { name: 'ClawHub 搜索 API', url: 'https://clawhub.ai', category: '热门榜单', kind: 'api', status: '已接入' },
+  { name: 'KillerSkills', url: 'https://killerskills.ai', category: '热门榜单 / 第三方打分', kind: 'browser', status: '已接入' },
+  { name: 'Linkly 跨源 CSV', url: 'https://linkly.ai/skills', category: '热门榜单', kind: 'snapshot', status: '已接入' },
+  { name: 'skillmd.com', url: 'https://skillmd.com', category: '热门榜单 / 人工评价 / 第三方打分', kind: 'api', status: '已接入' },
+  { name: 'claudeskills.club 榜单', url: 'https://claudeskills.club/leaderboard', category: '热门榜单', kind: 'html', status: '已接入' },
+  { name: 'LobeHub', url: 'https://lobehub.com/skills', category: '热门榜单 / 人工评价', kind: 'browser', status: '已接入' },
+  { name: 'TopRank Skills', url: 'https://www.toprankskills.com/skill', category: '热门榜单', kind: 'browser', status: '已接入' },
+  { name: 'Skill Leaderboard', url: 'https://www.skillleaderboard.com', category: '热门榜单', kind: 'browser', status: '已接入' },
+  { name: 'GitHub API', url: 'https://github.com', category: '人工评价', kind: 'api', status: '已接入' },
+  { name: 'SkillsReview', url: 'https://skills-review.com', category: '人工评价', kind: 'api', status: '已接入' },
+  { name: 'skills.sh 五家审计', url: 'https://skills.sh', category: '第三方打分', kind: 'api', status: '已接入' },
 ];
 
 function registryPath() { return join(CACHE_DIR, SOURCES_REGISTRY); }
@@ -1649,6 +1649,9 @@ const HTML_STYLE = `
   td a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
   td a:hover{color:var(--accent-ink)}
   .small{font-size:12px;color:var(--ink-2)}
+  td a .ext{font-size:10px;color:var(--ink-3);margin-left:5px;vertical-align:2px}
+  td a:hover .ext{color:var(--accent-ink)}
+  #sources tbody td:first-child a{border-bottom-color:var(--line)}
   details{border-bottom:1px solid var(--line)}
   details summary{cursor:pointer;padding:12px 0;font-weight:600;font-family:var(--sans);list-style:none;display:flex;align-items:baseline;gap:10px}
   details summary::-webkit-details-marker{display:none}
@@ -1854,8 +1857,8 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     <table>
       <thead><tr><th>源</th><th>类别</th><th>取数方式</th><th>状态</th></tr></thead>
       <tbody>
-        ${srcInfo.builtin.map((b) => `<tr><td>${htmlEsc(b.name)}</td><td class="small">${htmlEsc(b.category)}</td><td class="small">${htmlEsc(b.kind)}</td><td><span class="tag good">已接入</span></td></tr>`).join('')}
-        ${srcInfo.discovered.map((d) => `<tr><td>${htmlEsc(d.name)}</td><td class="small">${htmlEsc(d.category || '')}</td><td class="small">${htmlEsc(d.kind || '')}</td><td><span class="tag warn">${htmlEsc(d.status || '已发现未接')}</span></td></tr>`).join('')}
+        ${srcInfo.builtin.map((b) => `<tr><td>${b.url ? `<a href="${htmlEsc(b.url)}" target="_blank" rel="noopener">${htmlEsc(b.name)}<span class="ext">↗</span></a>` : htmlEsc(b.name)}</td><td class="small">${htmlEsc(b.category)}</td><td class="small">${htmlEsc(b.kind)}</td><td><span class="tag good">${htmlEsc(b.status || '已接入')}</span></td></tr>`).join('')}
+        ${srcInfo.discovered.map((d) => `<tr><td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}</td><td class="small">${htmlEsc(d.category || '')}</td><td class="small">${htmlEsc(d.kind || '')}</td><td><span class="tag warn">${htmlEsc(d.status || '已发现未接')}</span></td></tr>`).join('')}
       </tbody>
     </table>
     <p class="note">上次数据源发现：${srcInfo.lastDiscovery || '从未'}${srcInfo.ageDays !== null ? `（距今 ${srcInfo.ageDays} 天）` : ''}${srcInfo.overdue ? '　—　已超过一周，该跑一次「数据源发现」了' : ''}。发现步骤独立执行，用 <code>references/discovery-prompts.md</code> 里的提示词搜索新站，再登记进清单。</p>
