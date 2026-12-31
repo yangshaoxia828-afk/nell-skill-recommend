@@ -110,7 +110,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 | 翻译调用次数 | 脚本实测 | MyMemory 公共接口，不消耗 LLM token |
 | 模型 token | `--usage` 传入 | 脚本自身不调用 LLM，token 由运行时统计后传入 |
 
-结果页还有**左侧固定导航栏**（宽度 ≥1181px 显示，窄屏自动隐藏）：按区块列出目录与条目数，滚动时自动高亮当前区块。
+结果页只有**左侧固定导航栏**（宽度 ≥1181px 显示，窄屏自动隐藏）：按区块列出目录与条目数，滚动时自动高亮当前区块。顶部的横排导航栏已移除（与侧栏重复）。
 
 `--usage` 文件格式：
 

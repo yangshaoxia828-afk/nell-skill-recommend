@@ -1690,10 +1690,6 @@ const HTML_STYLE = `
   .lede{font-size:16px;color:var(--ink-2);max-width:640px;margin:0}
   .meta{margin-top:22px;display:flex;flex-wrap:wrap;gap:10px 22px;font-family:var(--mono);font-size:12px;color:var(--ink-3)}
   .meta b{color:var(--ink-2);font-weight:600}
-  nav.sticky{position:sticky;top:0;z-index:5;margin:28px -24px 0;padding:10px 24px;background:rgba(246,242,234,.88);
-    backdrop-filter:blur(6px);border-top:1px solid var(--line);border-bottom:1px solid var(--line);display:flex;gap:20px;flex-wrap:wrap}
-  nav.sticky a{color:var(--ink-2);text-decoration:none;font-size:13px;font-family:var(--mono)}
-  nav.sticky a:hover{color:var(--accent-ink)}
   section{padding-top:52px}
   .sec-head{display:flex;align-items:baseline;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:8px;margin-bottom:26px}
   .sec-head h2{font-family:var(--serif);font-size:22px;margin:0}
@@ -1997,7 +1993,6 @@ ${sidenav}
     <span><b>${highCount}</b> 条高危已剔除</span>
   </div>
   ${kwSection}
-  <nav class="sticky"><a href="#keywords">搜索关键词</a><a href="#top10">TOP10</a><a href="#others">其余 ${rest.length} 条</a><a href="#pending">待补安全评分 ${pending.length}</a><a href="#method">评分口径</a>${freshRows && freshRows.length ? '<a href="#fresh">数据源新鲜度</a>' : ''}${srcInfo ? '<a href="#sources">数据源清单</a>' : ''}${usage ? '<a href="#cost">运行消耗</a>' : ''}</nav>
   <section id="top10">
     <div class="sec-head"><h2>TOP10 推荐</h2><span class="n" id="kwcount">${htmlEsc(topCount)}</span></div>
     ${topSection}
