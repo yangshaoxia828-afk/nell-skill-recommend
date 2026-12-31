@@ -158,7 +158,7 @@ node scripts/skill-scan.mjs --sources sources-candidates.json --sources-doc data
 4. 看清单：哪些站可达、哪些只是「已发现未接」。**接一个新源要写适配器**（脚本里 SOURCES 的一个函数），不是配置能解决的；
 5. 只看状态、不重跑：`node scripts/skill-scan.mjs --sources-check`。
 
-已接入的源（14 个）在结果页「数据源清单」区块里列着；已发现但还没写适配器的也列着，标「已发现未接」。
+已接入的源（14 个）在结果页「数据源清单」区块里列着；已发现但还没写适配器的也列着，标「已发现未接」，并在「为什么还没接」折叠块里写明**未接入原因**与**简单接入方案**（细节见 `references/unconnected-sources.md`）。
 
 ## 第 5 步：打开结果页 + 补 token
 
@@ -198,6 +198,7 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | `references/scoring.md` | 汇报分数、解释为什么某条被剔除或降级时 |
 | `references/script-usage.md` | 写命令、解释选项、排查缓存与限流时 |
 | `references/discovery-prompts.md` | 跑数据源发现步骤时（提示词 + 候选文件格式） |
+| `references/unconnected-sources.md` | 用户问「为什么这个源没接」或决定接哪个新源时（未接入原因 + 简单接入方案） |
 
 ## 边界与注意
 

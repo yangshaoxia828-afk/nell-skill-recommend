@@ -323,6 +323,72 @@ const BUILTIN_SOURCES = [
   { name: 'skills.sh 五家审计', url: 'https://skills.sh', category: '第三方打分', kind: 'api', status: '已接入' },
 ];
 
+/**
+ * 已发现未接的源：为什么还没接 + 简单接入方案。
+ * reason  = 未接入原因（实测口径，不夸大）
+ * approach= 简要接入方案（含实测可用的端点）
+ * ease    = 接入难度：简单 / 中等 / 难 / 阻塞
+ * verified= 该方案是否已实测通过
+ * 接入 = 在本文件写一个适配器函数；registry 里登记 ≠ 已接入
+ */
+const UNCONNECTED_NOTES = {
+  'verified-skill.com': {
+    ease: '简单', verified: true,
+    reason: '登记时按静态页探活，只拿到首页，评分字段在前端渲染里没暴露；当时未翻它的 JSON 接口。',
+    approach: '已有 JSON API：GET https://verified-skill.com/api/v1/skills?search=<关键词>&limit=100（search 真过滤，q 不过滤；每页 20，limit 上限 100）。返回 certTier(VERIFIED)/certScore/trustScore/trustTier/vskillInstalls/githubStars/trendingScore7d/30d/isTainted/evalScore/evalVerdict/provenanceVerified。写约 60 行适配器：certTier 判安全分、trustScore 进口碑分、isTainted=true 直接剔除。',
+  },
+  'agentskills.cv': {
+    ease: '简单', verified: true,
+    reason: '登记时只探了 /docs/agent-skills 文档页，评分字段在技能列表页，没找到接口。',
+    approach: '已有 JSON API：GET https://agentskills.cv/api/skills?q=<关键词>（返回 data/total/limit/offset）。字段 avgRating/ratingCount/starsCount/forksCount/downloadCount/githubUrl/author/category/lastCommitAt。avgRating 直接进口碑分。注意：它目录里确实没有 upwork 类技能（q=upwork 返回 0 条），空结果是目录没有、不是接口坏了。',
+  },
+  'skillsafe.ai': {
+    ease: '中等', verified: true,
+    reason: '登记时按静态页探活；站点主体是 skill/app 目录页，评分分散在各技能详情页。',
+    approach: '已有 JSON API：GET https://api.skillsafe.ai/v1/skills/search?q=<关键词>&sort=popular&limit=20（另有 /v1/search?q= 一站搜 skills+apps+publishers、/v1/skills/{ns}/{name}/files 读全文、/v1/skill/… 详情）。信任三态 verified/divergent/critical 可映射安全分。限制：api 域 robots.txt 对通用 UA 是 Disallow:/，仅 GPTBot/Claude-Web/anthropic-ai/PerplexityBot/Applebot-Extended 被放行，脚本要用被放行的 UA 并限速，否则不合规。',
+  },
+  'skillbay.sh': {
+    ease: '简单', verified: true,
+    reason: '登记时按静态页探活，没翻它的 llms.txt 与 openapi.json。',
+    approach: '有完整 JSON API + OpenAPI 3.1：GET https://skillbay.sh/api/v1/skills?q=<关键词>（参数 q/category/free/limit，q 过滤实测有效）、/api/v1/skills/{slug} 详情，另有全量目录快照 GET https://skillbay.sh/api（一个 JSON 文档含全部已上架技能）。每条都有人工审核 + before/after 证据，适合进口碑分。',
+  },
+  'suedeai.directory': {
+    ease: '简单', verified: true,
+    reason: '登记时按静态页探活，只看到目录页，没翻它自述的 /api/ 数据页。',
+    approach: '有静态 JSON 索引：GET https://suedeai.directory/search-index.json（实测 3.6MB / 4,094 条）。字段 name/repo/description/category/license/grade(A–C)/score(0–99)/install/installs/snapshot(数据日期)/updated；另有 /installs.json、/weekly.json、/kinds.json 与每技能 report.json。方案：整份索引落本地缓存（按 snapshot 判新鲜度），按关键词过滤，score 直接当第三方质量分、安全扫描状态单列。',
+  },
+  'oathe.ai': {
+    ease: '简单（但属审计层）', verified: true,
+    reason: '登记时直连 ERR_CONNECTION_CLOSED，误判为只能走浏览器层；实际有 REST API。',
+    approach: '有 JSON API，但不支持关键词搜索、只按仓库 slug 查：GET https://audit-engine.oathe.ai/api/skill/{owner}/{repo}/summary，匿名可调。实测 anthropics/skills → score 92 / SAFE / 0 critical；obra/superpowers → 77 / CAUTION / 2 high。定位应放在「审计层」：对已有候选按 owner/repo 补安全分，而不是当发现层。注意免费额度按调用计，批量跑要限速。',
+  },
+  'skillpi.com': {
+    ease: '难', verified: true,
+    reason: '没有公开 JSON 接口：llms.txt 404、/api/reviews 与 /api/skills 全 404；/reviews/ 是服务端渲染的卡片列表，评价正文在分页里，每页 DOM 都不一样。',
+    approach: '只能写专用 HTML 解析器：抓 /reviews/ 全部分页 → 正则/cheerio 拆出技能名、星级、评论正文、日期 → 评分归一到 0–100 后并入口碑分，正文进本地缓存供中文摘要。风险：站点改版就断，必须带「解析失败即跳过该源」的降级，不能让它拖垮整轮检索。',
+  },
+  'skill-signal.org': {
+    ease: '难', verified: true,
+    reason: '没有 JSON 接口：/api/skills 404、/llms.txt 404、/top-100.json 等候选路径全 404；只有一份 44KB 的 Top100 报告 HTML（20 个链接）。',
+    approach: '只能解析 /reports/top-100-agent-skills 的 HTML，取 Top100 名单 + 每条「首个风险」→ 作为第三方风险信号挂到候选上。注意它只有 Top100 快照，命中率取决于站方收录范围，适合当补充信号、不适合当主检索源。',
+  },
+  'tessl.ai': {
+    ease: '难', verified: true,
+    reason: '站点已跳转 tessl.io/registry/discover（Next.js 应用）。api.tessl.io 存在且返回 JSON 404，但公开路径未暴露（/v1/skills、/registry 等全 404）。',
+    approach: '要么逆向 Next 的 RSC/内嵌数据（脆弱且随时失效），要么等官方公布 API。当前只能当浏览器层兜底浏览，不建议投入适配器。',
+  },
+  'skillselion.com': {
+    ease: '中等', verified: true,
+    reason: 'Cloudflare 人机校验：curl 直接 403（"Just a moment…"），浏览器层能打开页面但状态不稳定。',
+    approach: '走浏览器层（playwright 已在本脚本里）读榜单 DOM，解析 83,987 工具 / 59,147 skills / 249M 安装这类总量数据。属于反爬站：低频访问、当日缓存一次快照、失败即跳过，不要每次检索都跑。',
+  },
+  'ModelsAtlas': {
+    ease: '阻塞', verified: true,
+    reason: 'Cloudflare 校验 403（首页与 /llms.txt 都是）；浏览器层 /search/?q= 路由等 3/5/8 秒都不回结果，搜索框交互不稳定，两条路都拿不到稳定数据。',
+    approach: '暂缓。等站点开放公开 API 或挑战能稳定通过再写适配器；现在任何接入承诺都兑现不了，别写「已支持」。',
+  },
+};
+
 function registryPath() { return join(CACHE_DIR, SOURCES_REGISTRY); }
 
 /** 数据源清单摘要（给页面与文档用） */
@@ -331,9 +397,21 @@ function sourcesInfo() {
   const days = reg.lastDiscovery
     ? Math.floor((Date.now() - Date.parse(`${reg.lastDiscovery}T00:00:00Z`)) / 864e5)
     : null;
+  // 合并「未接入原因 + 简单接入方案」：优先 registry 里手写的字段，其次脚本内置表
+  const discovered = (reg.discovered || []).map((d) => {
+    const n = UNCONNECTED_NOTES[d.name] || UNCONNECTED_NOTES[d.name.toLowerCase()] || {};
+    const pick = (a, b) => (d[a] !== undefined && d[a] !== null && d[a] !== '' ? d[a] : b);
+    return {
+      ...d,
+      reason: pick('reason', n.reason || '（未记录原因）'),
+      approach: pick('approach', n.approach || ''),
+      ease: pick('ease', n.ease || ''),
+      verified: pick('verified', n.verified),
+    };
+  });
   return {
     builtin: BUILTIN_SOURCES,
-    discovered: reg.discovered || [],
+    discovered,
     registered: reg.registered || [],
     lastDiscovery: reg.lastDiscovery || null,
     ageDays: days,
@@ -452,10 +530,11 @@ async function registerSources(file, docPath, kw) {
     L.push('|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     L.push('\n## 本次登记的候选');
-    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 |');
-    L.push('|----|------|------|------|------|');
+    L.push('\n| 源 | 类别 | 状态 | 端点 | 说明 | 未接入原因 | 简单接入方案 | 难度 |');
+    L.push('|----|------|------|------|------|------------|------------|------|');
     for (const r of results) {
-      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} |`);
+      const n = UNCONNECTED_NOTES[r.name] || UNCONNECTED_NOTES[r.name.toLowerCase()] || {};
+      L.push(`| ${r.name} | ${r.category} | 已发现未接 | ${r.probes.map((p) => `${p.url}<br>${p.note}`).join('<br>') || '—'} | ${r.note || ''} | ${(n.reason || '').replace(/\|/g, '/')} | ${(n.approach || '').replace(/\|/g, '/')} | ${n.ease || ''} |`);
     }
     L.push(`\n新站（此前未登记）**${fresh.length}** 个：${fresh.map((f) => f.name).join('、') || '无'}`);
     writeFileSync(docPath, L.join('\n'));
@@ -485,9 +564,12 @@ function showSources(docPath) {
     L.push('| 源 | 类别 | 取数方式 |\n|----|------|----------|');
     for (const b of BUILTIN_SOURCES) L.push(`| ${b.name} | ${b.category} | ${b.kind} |`);
     if (reg.discovered.length) {
+      const info = sourcesInfo();
       L.push('\n## 登记过的候选\n');
-      L.push('| 源 | 类别 | 状态 | 发现于 |\n|----|------|------|--------|');
-      for (const d of reg.discovered) L.push(`| ${d.name} | ${d.category} | ${d.status} | ${d.at || reg.lastDiscovery} |`);
+      L.push('| 源 | 类别 | 状态 | 发现于 | 未接入原因 | 简单接入方案 | 难度 |\n|----|------|------|--------|------------|------------|------|');
+      for (const d of info.discovered) {
+        L.push(`| ${d.name} | ${d.category} | ${d.status} | ${d.at || reg.lastDiscovery} | ${(d.reason || '').replace(/\|/g, '/')} | ${(d.approach || '').replace(/\|/g, '/')} | ${d.ease || ''} |`);
+      }
     }
     writeFileSync(docPath, L.join('\n'));
     console.error(`\n数据源清单已写入 ${docPath}`);
@@ -1861,6 +1943,21 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
         ${srcInfo.discovered.map((d) => `<tr><td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}</td><td class="small">${htmlEsc(d.category || '')}</td><td class="small">${htmlEsc(d.kind || '')}</td><td><span class="tag warn">${htmlEsc(d.status || '已发现未接')}</span></td></tr>`).join('')}
       </tbody>
     </table>
+    ${srcInfo.discovered.length ? `<details>
+      <summary>为什么这 ${srcInfo.discovered.length} 个「已发现未接」的源还没接？（未接入原因 + 简单接入方案）</summary>
+      <table>
+        <thead><tr><th>源</th><th>未接入原因</th><th>简单接入方案</th><th>难度</th></tr></thead>
+        <tbody>
+        ${srcInfo.discovered.map((d) => `<tr>
+          <td>${d.url ? `<a href="${htmlEsc(d.url)}" target="_blank" rel="noopener">${htmlEsc(d.name)}<span class="ext">↗</span></a>` : htmlEsc(d.name)}</td>
+          <td class="small">${htmlEsc(d.reason || '')}</td>
+          <td class="small">${htmlEsc(d.approach || '—')}</td>
+          <td><span class="tag ${d.ease === '简单' ? 'good' : (d.ease === '阻塞' ? 'warn' : '')}">${htmlEsc(d.ease || '—')}</span></td>
+        </tr>`).join('')}
+        </tbody>
+      </table>
+      <p class="note">「已发现未接」= 登记过但脚本里还没有适配器函数，不是配置能解决的。接入要在 <code>skill-scan.mjs</code> 里写一个适配器；难度「简单」的 5 个源本轮已实测过接口可直接用，「阻塞」的一个目前拿不到稳定数据。</p>
+    </details>` : ''}
     <p class="note">上次数据源发现：${srcInfo.lastDiscovery || '从未'}${srcInfo.ageDays !== null ? `（距今 ${srcInfo.ageDays} 天）` : ''}${srcInfo.overdue ? '　—　已超过一周，该跑一次「数据源发现」了' : ''}。发现步骤独立执行，用 <code>references/discovery-prompts.md</code> 里的提示词搜索新站，再登记进清单。</p>
   </section>` : '';
 
