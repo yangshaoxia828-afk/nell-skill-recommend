@@ -3267,8 +3267,8 @@ const NEED_RUBRIC = [
   },
   {
     key: 'deliverable', name: '要的产出物', weight: 15,
-    re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库/,
-    advice: '说明要调研分析类（赛道调研 / 需求验证 / 竞品对比）还是生成类（写文案 / 出脚本 / 做图）——决定要不要把生成类词纳入',
+    re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库|流程|框架|步骤|体系|方法/,
+    advice: '说明要调研分析类（赛道调研 / 需求验证 / 竞品对比）、生成类（写文案 / 出脚本）还是流程类（完整定位流程 / 定位框架）——决定关键词用哪类词',
   },
   {
     key: 'exclude', name: '排除项（不要什么）', weight: 15,
@@ -3340,7 +3340,14 @@ function checkRequirement(text) {
   }
   /* 平台 / 阶段 → 后续关键词方向预览（还没生成关键词，只是方向） */
   const platforms = Object.keys(PLATFORM_HINTS).filter((k) => raw.toLowerCase().includes(k.toLowerCase()));
-  const stages = STAGE_HINTS.filter((s) => s.re.test(raw));
+  /* 阶段命中但写了「选好了 / 已定」→ 那是做完了的阶段，不算当前阶段 */
+  const DONE_MARK = '(?:选好了|已选好|已定|定好了|确定了|选完|搞定|做好了|已完成)';
+  const stages = STAGE_HINTS.filter((s) => {
+    if (!s.re.test(raw)) return false;
+    const src = s.re.source.replace(/^\^|\$$/g, '');
+    const doneRe = new RegExp(`(?:${src})[^，。；;\\n]{0,6}${DONE_MARK}`);
+    return !doneRe.test(raw);
+  });
   return { text: raw, score, dims, gaps, notes, ok: score >= 80, platforms, stages };
 }
 
