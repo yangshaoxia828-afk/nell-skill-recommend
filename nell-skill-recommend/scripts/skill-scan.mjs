@@ -3090,10 +3090,13 @@ const GENERIC_TERMS = new Set([
 ]);
 
 function kwTokens(s) {
-  return String(s || '')
-    .toLowerCase()
+  const text = String(s || '').toLowerCase();
+  const latin = text
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 2 && t !== 'skill' && t !== 'skills');
+  /* 中文关键词不能被当成「0 个词」：保留连续的中文片段当词 */
+  const cjk = (text.match(/[\u4e00-\u9fff]+/g) || []).filter((t) => t.length >= 2);
+  return [...new Set([...latin, ...cjk])];
 }
 
 /** 读关键词文件：{requirement, core, groups:[{label, terms, note, score}]}，也接受纯数组 */
@@ -3250,32 +3253,32 @@ const NEED_RUBRIC = [
   {
     key: 'platform', name: '平台 / 生态', weight: 20,
     re: /小红书|公众号|抖音|视频号|B站|哔哩哔哩|知乎|微博|快手|youtube|tiktok|instagram|twitter|facebook|全平台/i,
-    advice: '补上平台（小红书 / 公众号 / 抖音 / B站 / YouTube / TikTok）或者明确写「全平台」',
+    advice: '补上平台（小红书 / 公众号 / 抖音 / B站 / YouTube / TikTok）或者明确写「全平台」——平台决定要不要生成平台特化词',
   },
   {
     key: 'stage', name: '任务阶段', weight: 20,
     re: /选赛道|赛道|细分领域|垂直领域|起号|人设|账号定位|定位|内容选题|选题|竞品|对标|调研|验证|冷启动|涨粉|变现|矩阵|运营/,
-    advice: '写清任务阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现',
+    advice: '写清任务阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现——阶段决定关键词的动词层',
   },
   {
     key: 'role', name: '角色 / 场景', weight: 10,
     re: /个人博主|个人|博主|创作者|自媒体人|团队|代运营|MCN|品牌|公司|商家|学生|新手|副业|独立/,
-    advice: '补一句你的角色（个人博主 / 代运营团队 / 品牌方），角色不同关键词会不一样',
+    advice: '补一句你的角色（个人博主 / 代运营团队 / 品牌方）——个人要选赛道，团队要批量定位',
   },
   {
     key: 'deliverable', name: '要的产出物', weight: 15,
     re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库/,
-    advice: '说明要什么产出物：调研分析类（赛道调研/需求验证/竞品对比）还是生成类（写文案/出脚本）',
+    advice: '说明要调研分析类（赛道调研 / 需求验证 / 竞品对比）还是生成类（写文案 / 出脚本 / 做图）——决定要不要把生成类词纳入',
   },
   {
     key: 'exclude', name: '排除项（不要什么）', weight: 15,
     re: /不要|排除|除了|不需要|别给|避免|不含|去掉|不用/,
-    advice: '补一句「不要什么」（例：不要内容生成 / 排版 / 发布 / 采集 RPA），能直接砍掉下游噪声',
+    advice: '补一句「不要什么」（例：不要内容生成 / 排版发布 / 采集 RPA / 视频脚本）——能直接砍掉下游噪声',
   },
   {
     key: 'language', name: '语言偏好', weight: 10,
     re: /中文|英文|中英文|双语|中文生态|英文生态|国产生态|海外/,
-    advice: '说明语言生态：中文优先 / 英文优先 / 中英文都收（中文生态会自动启用 GitHub 中文仓库搜索）',
+    advice: '说明语言生态：中文优先 / 英文优先 / 中英文都收（中文组会自动启用 GitHub 中文仓库搜索）',
   },
   {
     key: 'goal', name: '可验证目标', weight: 10,
@@ -3283,6 +3286,34 @@ const NEED_RUBRIC = [
     advice: '给个明确结果，例：「最后能选出 3 个候选赛道」',
   },
 ];
+
+/** 平台 → 后续会生成的关键词方向（给用户看的方向预览，不是最终关键词） */
+const PLATFORM_HINTS = {
+  小红书: ['小红书 定位', '小红书 起号', 'xiaohongshu niche', 'rednote growth'],
+  公众号: ['公众号 定位', '公众号 选题', 'wechat official account positioning'],
+  抖音: ['抖音 定位', '抖音 起号', 'douyin niche', 'tiktok niche'],
+  B站: ['B站 定位', 'bilibili niche'],
+  YouTube: ['youtube niche', 'youtube channel positioning'],
+  TikTok: ['tiktok niche', 'tiktok growth'],
+  全平台: ['niche finder', 'niche research', 'social media niche', 'creator niche', '自媒体 定位 · 赛道 调研（中文）'],
+};
+
+/** 任务阶段 → 后续会生成的关键词方向（按需命中，松散匹配） */
+const STAGE_HINTS = [
+  { name: '选赛道', re: /选赛道|赛道|细分领域|垂直领域/, words: ['niche finder', 'niche research', 'market gap', '赛道 调研'] },
+  { name: '人设 / 账号定位', re: /定位|人设/, words: ['personal branding', 'account positioning', 'creator positioning', '自媒体 定位'] },
+  { name: '内容选题', re: /选题/, words: ['content ideas', 'content strategy', 'topic research', '选题 库'] },
+  { name: '竞品 / 对标调研', re: /竞品|对标/, words: ['competitor analysis', 'social listening', '竞品 分析'] },
+];
+
+/** 需求模板（给用户照着填的） */
+const NEED_TEMPLATE = `我是 <角色：个人博主 / 代运营团队 / 品牌方>，
+主做 <平台：小红书 / 公众号 / 抖音 / YouTube / 全平台>，
+现在要 <阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研>；
+找能帮我做 <要的产出物：赛道调研 / 需求验证 / 竞品对比> 的 skill；
+不要 <排除项：内容生成 / 排版发布 / 采集 RPA>；
+语言：<中文优先 / 英文优先 / 中英文都收>；
+最后要能 <可验证目标：选出 3 个候选赛道>。`;
 
 /** 体检一条需求原话，返回分数、各项得分与缺口建议 */
 function checkRequirement(text) {
@@ -3307,7 +3338,10 @@ function checkRequirement(text) {
   if (enWords.length) {
     notes.push(`需求原文里有英文词（${enWords.join('、')}）——脚本会给含这些词的组额外 +16 分（需求原文命中），英文词建议留给关键词组，需求原文用中文写`);
   }
-  return { text: raw, score, dims, gaps, notes, ok: score >= 80 };
+  /* 平台 / 阶段 → 后续关键词方向预览（还没生成关键词，只是方向） */
+  const platforms = Object.keys(PLATFORM_HINTS).filter((k) => raw.toLowerCase().includes(k.toLowerCase()));
+  const stages = STAGE_HINTS.filter((s) => s.re.test(raw));
+  return { text: raw, score, dims, gaps, notes, ok: score >= 80, platforms, stages };
 }
 
 /** 打印需求体检结果（终端 + 建议） */
@@ -3327,6 +3361,17 @@ function printNeedCheck(res) {
     console.log('\n### 注意\n');
     for (const n of res.notes) console.log(`- ${n}`);
   }
+  if (res.platforms.length || res.stages.length) {
+    console.log('\n### 关键词方向预览（确认需求后才生成，现在还没生成）\n');
+    console.log('| 维度 | 你写了 | 会按这个方向出关键词 |');
+    console.log('|------|--------|----------------------|');
+    for (const p of res.platforms) console.log(`| 平台 | ${p} | ${PLATFORM_HINTS[p].join('、')} |`);
+    for (const s of res.stages) console.log(`| 阶段 | ${s.name} | ${s.words.join('、')} |`);
+  }
+  console.log('\n### 需求模板（照着填空，填完发我就行）\n');
+  console.log('```');
+  console.log(NEED_TEMPLATE);
+  console.log('```');
 }
 
 /** 打印候选关键词表（给人看的，确认前用） */

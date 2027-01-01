@@ -1,6 +1,6 @@
 # 需求体检（`--need-check`）
 
-**规矩：先把需求迭代到 ≥80 分，再生成关键词。** 需求越具体，关键词组越不容易跑偏。
+**规矩：先把需求迭代到 ≥80 分，再确认需求文本，最后才生成关键词。** 需求越具体，关键词组越不容易跑偏。
 
 ```bash
 node scripts/skill-scan.mjs --need-check "<需求原话>"
@@ -8,6 +8,8 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 ```
 
 只打分、不生成关键词、不检索，秒出结果。
+
+**流程**：`--need-check` 打分 → 给修改建议 + 需求模板 → 用户填/确认 → 再体检到 ≥80 → **把需求文本给用户确认** → 才生成关键词组 → `--kw-confirm` 确认关键词 → 检索。
 
 ## 评分表（满分 100）
 
@@ -49,6 +51,50 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 用户说「就按现在这样搜」→ 也可以继续，但要：
 1. 在结果开头写明斑设（「按假设：平台=全平台、语言=中英文都收」）；
 2. 把没补的维度写进关键词组的 `note` 里。
+
+## 输出长什么样
+
+1. **分数**（0–100）与 7 个维度逐项得分；
+2. **还差什么**（按权重排序的缺口 + 每条具体修改建议）；
+3. **关键词方向预览**（平台 / 阶段 → 后续会生成哪类关键词，**只是方向，还不是关键词**）；
+4. **需求模板**（照着填空）。
+
+## 需求模板（给用户照着填）
+
+```
+我是 <角色：个人博主 / 代运营团队 / 品牌方>，
+主做 <平台：小红书 / 公众号 / 抖音 / YouTube / 全平台>，
+现在要 <阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研>；
+找能帮我做 <要的产出物：赛道调研 / 需求验证 / 竞品对比> 的 skill；
+不要 <排除项：内容生成 / 排版发布 / 采集 RPA>；
+语言：<中文优先 / 英文优先 / 中英文都收>；
+最后要能 <可验证目标：选出 3 个候选赛道>。
+```
+
+## 关键词方向预览（平台 / 阶段 → 会出什么词）
+
+**平台**
+
+| 你写了 | 后续方向 |
+|---|---|
+| 小红书 | 小红书 定位、小红书 起号、xiaohongshu niche、rednote growth |
+| 公众号 | 公众号 定位、公众号 选题、wechat official account positioning |
+| 抖音 | 抖音 定位、抖音 起号、douyin niche、tiktok niche |
+| B站 | B站 定位、bilibili niche |
+| YouTube | youtube niche、youtube channel positioning |
+| TikTok | tiktok niche、tiktok growth |
+| 全平台 | niche finder、niche research、social media niche、creator niche、自媒体 定位 · 赛道 调研（中文） |
+
+**阶段**
+
+| 你写了 | 后续方向 |
+|---|---|
+| 选赛道 | niche finder、niche research、market gap、赛道 调研 |
+| 人设 / 账号定位 | personal branding、account positioning、creator positioning、自媒体 定位 |
+| 内容选题 | content ideas、content strategy、topic research、选题 库 |
+| 竞品 / 对标调研 | competitor analysis、social listening、竞品 分析 |
+
+> 这些只是**方向**。**确认需求文本之后**才按方向生成具体关键词组；不要体检完就直接生成关键词。
 
 ## 为什么值得做这一步
 
