@@ -29,6 +29,7 @@ import { createRequire } from 'node:module';
 import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 
 const require = createRequire(process.env.SKILL_SCAN_NODE_MODULES || '/opt/homebrew/lib/node_modules/');
 const CACHE_DIR = join(process.env.HOME, '.cache', 'skill-scan');
@@ -43,7 +44,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -62,6 +63,7 @@ let DICT_FILE = null;
 let OUT_DIR = null;
 let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避免整份 md 灌进模型上下文）
 let KW_PICK = '';              // --kw-pick <组id或关键词>：手动指定选中组，覆盖评分自动选优
+let SERVE_PORT = 0;            // --serve [端口]：启动本地服务，其它关键词点击后按需检索
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (!a.startsWith('--')) { POS.push(a); continue; }
@@ -83,6 +85,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--stdout') STDOUT_MODE = (v === 'full' || v === 'quiet') ? v : 'summary';
     else if (a === '--kw-pick') KW_PICK = v || '';
+    else if (a === '--serve') SERVE_PORT = Number(v) > 0 ? Number(v) : 8977;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
     else MD_OUT = v;
@@ -1688,8 +1691,9 @@ const PROVIDERS = [
   ['ZeroLeaks', 'ZeroLeaks'],
 ];
 
-/** 对推荐列表逐条查 skills.sh 审计：先批量 tele/audit 拿 risk，再逐条拉五家明细 */
-async function auditSkills(entries) {
+/** 对推荐列表逐条查 skills.sh 审计：先批量 tele/audit 拿 risk，再逐条拉五家明细
+ *  memo：可选的 Map（键 repo/name），跨关键词组复用审计结果，避免同一仓库重复请求 */
+async function auditSkills(entries, memo = null) {
   const out = [];
   const byRepo = new Map();
   for (const e of entries) {
@@ -1703,16 +1707,20 @@ async function auditSkills(entries) {
     if (d && typeof d === 'object') for (const slug of slugs) batch.set(`${repo}/${slug}`, d[slug] || null);
   }
   for (const e of entries) {
+    const memoKey = e.repo ? `${e.repo}/${e.name}` : '';
+    if (memo && memoKey && memo.has(memoKey)) { out.push(memo.get(memoKey)); continue; }
     let detail = null;
     if (e.repo) {
       detail = await getJSON(`https://skills.sh/api/v1/skills/audit/${e.repo}/${e.name}`);
     }
-    out.push({
+    const row = {
       name: e.name, owner: e.owner, repo: e.repo || '', tier: e.tier || '', verdict: e.verdict || '',
       ksScore: e.ksScore || 0, installs: e.installs || 0, link: e.link || '', desc: e.desc || '',
       batch: e.repo ? (batch.get(`${e.repo}/${e.name}`) || null) : null,
       audits: detail && Array.isArray(detail.audits) ? detail.audits : [],
-    });
+    };
+    if (memo && memoKey) memo.set(memoKey, row);
+    out.push(row);
   }
   return out;
 }
@@ -2031,10 +2039,13 @@ async function translateToZh(text) {
   return '';
 }
 
-/** 逐条收集人工口碑信号并计算 综合分 = 安全分 × 0.6 + 口碑分 × 0.4 */
-async function collectReputation(auditRows) {
+/** 逐条收集人工口碑信号并计算 综合分 = 安全分 × 0.6 + 口碑分 × 0.4
+ *  memo：可选的 Map（键 owner/name），跨关键词组复用，避免重复请求 GitHub */
+async function collectReputation(auditRows, memo = null) {
   const out = [];
   for (const r of auditRows) {
+    const memoKey = `${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`;
+    if (memo && memo.has(memoKey)) { out.push(memo.get(memoKey)); continue; }
     const rep = {};
     if (r.repo) rep.github = await ghRepo(r.repo);
     if (r.owner && !r.repo) rep.clawhub = await clawhubStats(r.owner, r.name);
@@ -2044,7 +2055,7 @@ async function collectReputation(auditRows) {
     const combined = scored.score === null ? null : Math.round(scored.score * 0.6 + repScore * 0.4);
     const desc = r.desc || (rep.clawhub && rep.clawhub.summary) || (r.repo ? await ghSkillDesc(r.repo, r.name) : '');
     const descZh = desc && !hasCJK(desc) ? await translateToZh(desc) : '';
-    out.push({
+    const row = {
       name: r.name, owner: r.owner, repo: r.repo, tier: r.tier, link: r.link, installs: r.installs,
       desc, descZh, securityScore: scored.score, grade: scored.grade, securityReasons: scored.reasons,
       providers: {
@@ -2052,7 +2063,9 @@ async function collectReputation(auditRows) {
         runlayer: providerCell(r, 'Runlayer'), zeroleaks: providerCell(r, 'ZeroLeaks'),
       },
       reputation: rep, reputationScore: repScore, combined,
-    });
+    };
+    if (memo) memo.set(memoKey, row);
+    out.push(row);
   }
   return out;
 }
@@ -2389,7 +2402,21 @@ const HTML_STYLE = `
   .kwchip em{font-style:normal;font-size:10px;background:var(--accent);color:#fff;padding:1px 5px;border-radius:2px;margin-left:6px}
   .kwchip.active{border-color:var(--accent);background:#fff;box-shadow:inset 0 0 0 1px var(--accent)}
   .kwchip.active b{color:var(--accent-ink)}
+  .kwchip em.pend{background:var(--ink-3)}
+  .kwchip.lazy{border-style:dashed}
+  .kwchip.loading{border-color:var(--accent);background:#fff}
+  .kwchip.loading span{color:var(--accent-ink)}
   .kwview[hidden]{display:none}
+  .kwpending{border:1px dashed var(--line);background:var(--paper-2);padding:18px 20px;border-radius:2px;margin:0 0 18px}
+  .kwpendmsg{font-family:var(--mono);font-size:13px;color:var(--ink-2);margin:0 0 12px}
+  .kwpendmsg.err{color:var(--danger,#b3261e)}
+  .kwrun{font-family:var(--mono);font-size:12px;padding:7px 14px;border:1px solid var(--accent);background:var(--accent);color:#fff;
+    cursor:pointer;border-radius:2px}
+  .kwrun:hover{filter:brightness(1.08)}
+  .spinner{display:inline-block;width:11px;height:11px;border:2px solid var(--line);border-top-color:var(--accent);
+    border-radius:50%;animation:kwspin .7s linear infinite;vertical-align:-1px;margin-right:7px}
+  @keyframes kwspin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){ .spinner{animation:none} }
   .kwmeta{font-family:var(--mono);font-size:12px;color:var(--ink-3);margin:0 0 16px}
   .cmdrow{display:flex;align-items:flex-start;gap:10px;margin:10px 0}
   .cmdrow code{flex:1;word-break:break-all;white-space:pre-wrap;line-height:1.5}
@@ -2420,6 +2447,114 @@ const HTML_STYLE = `
   }
 `;
 
+/** 单条技能卡片（TOP10 里的一条） */
+function htmlSkillCard(r, i) {
+  const provLabels = { gen: 'Gen', socket: 'Socket', snyk: 'Snyk', runlayer: 'Runlayer', zeroleaks: 'ZeroLeaks' };
+  const chips = (r) => {
+    const out = [];
+    for (const k of Object.keys(provLabels)) {
+      const v = r.providers && r.providers[k];
+      if (!v || v === '—') continue;
+      out.push(`<span class="tag ${htmlChipClass(v)}">${provLabels[k]} ${htmlEsc(v)}</span>`);
+    }
+    const gh = r.reputation && r.reputation.github;
+    if (gh) out.push(`<span class="tag">GitHub ${gh.stars}★ · ${gh.forks} fork</span>`);
+    const ch = r.reputation && r.reputation.clawhub;
+    if (ch) out.push(`<span class="tag">ClawHub ${ch.stars}★ · ${ch.installs} 安装</span>`);
+    return out.join('');
+  };
+  return `<div class="row">
+      <div class="rank">${String(i + 1).padStart(2, '0')}<span>#${i + 1}</span></div>
+      <div>
+        <a class="name" href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a><span class="repo">${htmlEsc(r.repo || r.owner || '')}</span>
+        <p class="d">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</p>
+        <div class="tags">${chips(r)}</div>
+        <div class="links"><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">skills.sh</a>${r.repo ? `<a href="https://github.com/${htmlEsc(r.repo)}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</div>
+      </div>
+      <div class="score">${r.combined === null || r.combined === undefined
+    ? '<div class="big">—<small> 未评分</small></div><div class="bar"><i style="width:0%"></i></div><div class="barb"><span>该组只做了检索，未做五家审计</span></div>'
+    : `<div class="big">${r.combined}<small> / 100</small></div><div class="bar"><i style="width:${Math.max(0, Math.min(100, r.combined))}%"></i></div><div class="barb"><span>安全 <b>${r.securityScore}</b></span><span>口碑 <b>${r.reputationScore}</b></span></div>`}</div>
+    </div>`;
+}
+
+/**
+ * 单个关键词组的结果视图。
+ * 既用于首屏渲染，也用于「点击其它关键词后按需检索」拿到结果时的回填（服务端复用本函数）。
+ */
+function renderGroupView(g, opts = {}) {
+  const searchCmd = opts.searchCmd || `node skill-scan.mjs "${g.label}" --audit --md scan-${g.id}.md --json scan-${g.id}.json --html 推荐-${g.id}.html`;
+  const items = g.items || [];
+
+  if (g.loaded === false) {
+    return `<div class="kwview" data-g="${htmlEsc(g.id)}" data-loaded="0"${g.best ? '' : ' hidden'}>
+        <p class="kwmeta">分析分 ${g.score}　·　${htmlEsc((g.reasons || []).slice(0, 3).join('；'))}</p>
+        <div class="kwpending">
+          <p class="kwpendmsg">这组还没检索过。点上面的「${htmlEsc(g.label)}」按钮开始检索（约 30–90 秒，含 API 层 + 五家审计 + 口碑）。</p>
+          <button type="button" class="kwrun" data-run="${htmlEsc(g.id)}">检索「${htmlEsc(g.label)}」</button>
+        </div>
+        <details>
+          <summary>用这组关键词完整重搜<span class="s">含浏览器层与五家审计</span></summary>
+          <div class="cmdrow"><code>${htmlEsc(searchCmd)}</code><button type="button" data-copy>复制命令</button></div>
+        </details>
+      </div>`;
+  }
+
+  const scored = items.filter((i) => i.rep && i.combined !== null)
+    .sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
+  const unscored = items.filter((i) => i.rep && i.combined === null);
+  const hitRows = items.map((i, idx) => `<tr>
+        <td class="n">${idx + 1}</td>
+        <td><a href="${htmlEsc(i.link || '#')}" target="_blank" rel="noopener">${htmlEsc(i.name)}</a><div class="small">${htmlEsc(i.repo || i.owner || '')}</div></td>
+        <td><span class="tag">${htmlEsc(i.tier || '—')}</span></td>
+        <td class="n">${i.installs || '—'}</td>
+        <td class="n">${i.combined === null ? '—' : i.combined}</td>
+        <td class="small">${htmlEsc(i.rep ? (zhOf(i.rep.desc, i.rep.descZh) || i.rep.desc || '') : (zhOf(i.desc) || i.desc || ''))}</td>
+      </tr>`).join('');
+
+  return `<div class="kwview" data-g="${htmlEsc(g.id)}" data-loaded="1"${g.best ? '' : ' hidden'}>
+        <p class="kwmeta">分析分 ${g.score}　·　${htmlEsc((g.reasons || []).slice(0, 3).join('；'))}</p>
+        ${scored.length
+    ? `<h3>该组 TOP${Math.min(10, scored.length)}（按综合分）</h3>${scored.slice(0, 10).map((i) => htmlSkillCard(i.rep, scored.slice(0, 10).indexOf(i))).join('')}`
+    : '<p class="note">该组命中的技能都没有第三方审计记录，按约定不下载源码、不参与评分。</p>'}
+        ${unscored.length ? `<p class="note">该组另有 ${unscored.length} 条待补安全评分（不参与排名）：${unscored.map((i) => i.name).slice(0, 6).join('、')}${unscored.length > 6 ? ' 等' : ''}</p>` : ''}
+        <details open>
+          <summary>该组命中明细<span class="s">${items.length} 条</span></summary>
+          <table>
+            <thead><tr><th>#</th><th>技能</th><th>分档</th><th class="n">安装量</th><th class="n">综合</th><th>功能</th></tr></thead>
+            <tbody>${hitRows}</tbody>
+          </table>
+        </details>
+        <details>
+          <summary>用这组关键词完整重搜<span class="s">含浏览器层与五家审计</span></summary>
+          <div class="cmdrow"><code>${htmlEsc(searchCmd)}</code><button type="button" data-copy>复制命令</button></div>
+          <p class="note">这组目前只跑了 API 层检索；完整重搜会另存一套 md / json / html 结果。</p>
+        </details>
+      </div>`;
+}
+
+/** 「其余带安全分的技能」表格（按需加载时也要能单独重渲染） */
+function renderRestTable(rows) {
+  const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
+  const rest = sorted.slice(10);
+  return rest.map((r, i) => `<tr>
+      <td class="n">${i + 11}</td>
+      <td><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a><div class="small">${htmlEsc(r.repo || r.owner || '')}</div></td>
+      <td class="small">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</td>
+      <td class="n">${r.combined}</td><td class="n">${r.securityScore}</td><td class="n">${r.reputationScore}</td>
+    </tr>`).join('');
+}
+
+/** 「待补安全评分」表格 */
+function renderPendingTable(rows) {
+  const pending = rows.filter((r) => r.combined === null).sort((a, b) => b.reputationScore - a.reputationScore);
+  return pending.map((r) => `<tr>
+      <td><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a></td>
+      <td class="small">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</td>
+      <td class="n">${r.reputationScore}</td>
+      <td class="small">${htmlEsc((r.reputation && r.reputation.clawhub) ? `ClawHub ${r.reputation.clawhub.stars}★ · ${r.reputation.clawhub.installs} 次安装` : '')}</td>
+    </tr>`).join('');
+}
+
 function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = null, freshRows = null, srcInfo = null, conclusion = null) {
   const sorted = rows.filter((r) => r.combined !== null).sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
   const top = sorted.slice(0, 10);
@@ -2429,6 +2564,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
   const today = new Date().toISOString().slice(0, 10);
   const kwGroups = kwInfo ? kwInfo.groups : [];
   const kwBest = kwGroups.find((g) => g.best);
+  const lazyGroups = kwGroups.filter((g) => g.loaded === false).length;
 
   const provLabels = { gen: 'Gen', socket: 'Socket', snyk: 'Snyk', runlayer: 'Runlayer', zeroleaks: 'ZeroLeaks' };
   const chips = (r) => {
@@ -2445,18 +2581,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     return out.join('');
   };
 
-  const card = (r, i) => `<div class="row">
-      <div class="rank">${String(i + 1).padStart(2, '0')}<span>#${i + 1}</span></div>
-      <div>
-        <a class="name" href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">${htmlEsc(r.name)}</a><span class="repo">${htmlEsc(r.repo || r.owner || '')}</span>
-        <p class="d">${htmlEsc(zhOf(r.desc, r.descZh) || r.desc || '')}</p>
-        <div class="tags">${chips(r)}</div>
-        <div class="links"><a href="${htmlEsc(r.link || '#')}" target="_blank" rel="noopener">skills.sh</a>${r.repo ? `<a href="https://github.com/${htmlEsc(r.repo)}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</div>
-      </div>
-      <div class="score">${r.combined === null || r.combined === undefined
-        ? '<div class="big">—<small> 未评分</small></div><div class="bar"><i style="width:0%"></i></div><div class="barb"><span>该组只做了检索，未做五家审计</span></div>'
-        : `<div class="big">${r.combined}<small> / 100</small></div><div class="bar"><i style="width:${Math.max(0, Math.min(100, r.combined))}%"></i></div><div class="barb"><span>安全 <b>${r.securityScore}</b></span><span>口碑 <b>${r.reputationScore}</b></span></div>`}</div>
-    </div>`;
+  const card = htmlSkillCard;
 
   const restRows = rest.map((r, i) => `<tr>
       <td class="n">${i + 11}</td>
@@ -2473,42 +2598,10 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     </tr>`).join('');
 
   /* 关键词切换器：每个组一个视图，切换即换一组结果 */
-  const kwChips = kwGroups.map((g) => `<button class="kwchip${g.best ? ' active' : ''}" data-g="${htmlEsc(g.id)}" data-label="${htmlEsc(g.label)}" data-note="${htmlEsc(`${g.hits} 条命中 · ${g.scored} 条有第三方评分`)}" type="button">
-      <b>${htmlEsc(g.label)}</b>${g.best ? '<em>最优</em>' : ''}<span>${g.hits} 条命中 · ${g.scored} 条有第三方评分</span></button>`).join('');
+  const kwChips = kwGroups.map((g) => `<button class="kwchip${g.best ? ' active' : ''}${g.loaded === false ? ' lazy' : ''}" data-g="${htmlEsc(g.id)}" data-label="${htmlEsc(g.label)}" data-note="${htmlEsc(`${g.hits} 条命中 · ${g.scored} 条有第三方评分`)}" data-loaded="${g.loaded === false ? '0' : '1'}" type="button">
+      <b>${htmlEsc(g.label)}</b>${g.best ? '<em>最优</em>' : ''}${g.loaded === false ? '<em class="pend">未检索</em>' : ''}<span>${g.loaded === false ? '点击后按需检索' : `${g.hits} 条命中 · ${g.scored} 条有第三方评分`}</span></button>`).join('');
 
-  const kwViews = kwGroups.map((g) => {
-    const scored = g.items.filter((i) => i.rep && i.combined !== null)
-      .sort((a, b) => (b.combined - a.combined) || (b.installs - a.installs));
-    const unscored = g.items.filter((i) => i.rep && i.combined === null);
-    const hitRows = g.items.map((i, idx) => `<tr>
-        <td class="n">${idx + 1}</td>
-        <td><a href="${htmlEsc(i.link || '#')}" target="_blank" rel="noopener">${htmlEsc(i.name)}</a><div class="small">${htmlEsc(i.repo || i.owner || '')}</div></td>
-        <td><span class="tag">${htmlEsc(i.tier || '—')}</span></td>
-        <td class="n">${i.installs || '—'}</td>
-        <td class="n">${i.combined === null ? '—' : i.combined}</td>
-        <td class="small">${htmlEsc(i.rep ? (zhOf(i.rep.desc, i.rep.descZh) || i.rep.desc || '') : (zhOf(i.desc) || i.desc || ''))}</td>
-      </tr>`).join('');
-    const searchCmd = `node skill-scan.mjs "${g.label}" --audit --md scan-${g.id}.md --json scan-${g.id}.json --html 推荐-${g.id}.html`;
-    return `<div class="kwview" data-g="${htmlEsc(g.id)}"${g.best ? '' : ' hidden'}>
-        <p class="kwmeta">分析分 ${g.score}　·　${htmlEsc((g.reasons || []).slice(0, 3).join('；'))}</p>
-        ${scored.length
-          ? `<h3>该组 TOP${Math.min(10, scored.length)}（按综合分）</h3>${scored.slice(0, 10).map((i) => card(i.rep, scored.slice(0, 10).indexOf(i))).join('')}`
-          : '<p class="note">该组命中的技能都没有第三方审计记录，按约定不下载源码、不参与评分。</p>'}
-        ${unscored.length ? `<p class="note">该组另有 ${unscored.length} 条待补安全评分（不参与排名）：${unscored.map((i) => i.name).slice(0, 6).join('、')}${unscored.length > 6 ? ' 等' : ''}</p>` : ''}
-        <details open>
-          <summary>该组命中明细<span class="s">${g.items.length} 条</span></summary>
-          <table>
-            <thead><tr><th>#</th><th>技能</th><th>分档</th><th class="n">安装量</th><th class="n">综合</th><th>功能</th></tr></thead>
-            <tbody>${hitRows}</tbody>
-          </table>
-        </details>
-        <details>
-          <summary>用这组关键词完整重搜<span class="s">含浏览器层与五家审计</span></summary>
-          <div class="cmdrow"><code>${htmlEsc(searchCmd)}</code><button type="button" data-copy>复制命令</button></div>
-          <p class="note">这组目前只跑了 API 层检索；完整重搜会另存一套 md / json / html 结果。</p>
-        </details>
-      </div>`;
-  }).join('');
+  const kwViews = kwGroups.map((g) => renderGroupView(g, { searchCmd: `node skill-scan.mjs "${g.label}" --audit --md scan-${g.id}.md --json scan-${g.id}.json --html 推荐-${g.id}.html` })).join('');
 
   const regenPanel = kwInfo ? `<details id="regen">
       <summary>重新生成关键词<span class="s">改关键词文件后重跑</span></summary>
@@ -2526,7 +2619,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
   const kwSection = kwInfo ? `<section id="keywords">
       <div class="sec-head"><h2>搜索关键词</h2><span class="n">${kwGroups.length} 组 · 清单文档 ${htmlEsc(kwInfo.docPath || '')}</span></div>
       ${kwGroups.length > 1 ? `<div class="kwbar">${kwChips}</div>
-      <p class="kwmeta">点上面的关键词可切换结果：每个关键词都单独搜过，切换后显示该组自己的命中与评分。</p>` : `<p class="kwmeta">本页只含一组关键词「${htmlEsc((kwGroups[0] || {}).label || '')}」的结果${kwGroups[0] ? `（${kwGroups[0].hits} 条命中 · ${kwGroups[0].scored} 条有第三方评分）` : ''}。</p>`}
+      <p class="kwmeta" id="kwhint">点上面的关键词可切换结果。${lazyGroups > 0 ? `其中 <b>${lazyGroups}</b> 组还没检索，点一下才会按需搜索（页面会提示「搜索中」）。` : '每个关键词都单独搜过，切换后显示该组自己的命中与评分。'}</p>` : `<p class="kwmeta">本页只含一组关键词「${htmlEsc((kwGroups[0] || {}).label || '')}」的结果${kwGroups[0] ? `（${kwGroups[0].hits} 条命中 · ${kwGroups[0].scored} 条有第三方评分）` : ''}。</p>`}
       ${regenPanel}
     </section>
     ` : '';
@@ -2552,7 +2645,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
   const sidenav = navItems.length ? `<nav class="sidenav">
     <div class="navtitle">目录</div>
     <div class="navsub">${htmlEsc(keyword)}<br>${today}</div>
-    ${navItems.map((it, i) => `<a href="${it.href}"${i === 0 ? ' class="active"' : ''}>${htmlEsc(it.label)}${it.n !== null ? `<span class="n">${it.n}</span>` : ''}</a>`).join('')}
+    ${navItems.map((it, i) => `<a href="${it.href}"${i === 0 ? ' class="active"' : ''} data-navn="${it.href}">${htmlEsc(it.label)}${it.n !== null ? `<span class="n">${it.n}</span>` : ''}</a>`).join('')}
     <div class="foot">生成脚本<br>skill-scan.mjs<br>单文件离线可用</div>
   </nav>` : '';
 
@@ -2646,20 +2739,20 @@ ${sidenav}
     ${topSection}
   </section>
   <section id="others">
-    <div class="sec-head"><h2>其余带安全分的技能</h2><span class="n">${rest.length} 条</span></div>
+    <div class="sec-head"><h2>其余带安全分的技能</h2><span class="n" id="restcount">${rest.length} 条</span></div>
     <table>
       <thead><tr><th>#</th><th>技能</th><th>功能</th><th class="n">综合</th><th class="n">安全</th><th class="n">口碑</th></tr></thead>
-      <tbody>${restRows}</tbody>
+      <tbody id="restbody">${restRows}</tbody>
     </table>
   </section>
   <section id="pending">
-    <div class="sec-head"><h2>待补安全评分</h2><span class="n">${pending.length} 条 · 不参与排名</span></div>
+    <div class="sec-head"><h2>待补安全评分</h2><span class="n" id="pendingcount">${pending.length} 条 · 不参与排名</span></div>
     <details open>
       <summary>这 ${pending.length} 条暂时没有第三方审计分数<span class="s">点开查看</span></summary>
       <p class="note">这些技能未通过 skills.sh 安装过，五家扫描器没有生成记录。装前请自行按「单个 skill 安全评测流程」第 4/5 步检查。</p>
       <table>
         <thead><tr><th>技能</th><th>功能</th><th class="n">口碑</th><th>口碑信号</th></tr></thead>
-        <tbody>${pendingRows}</tbody>
+        <tbody id="pendingbody">${pendingRows}</tbody>
       </table>
     </details>
   </section>
@@ -2681,20 +2774,126 @@ ${sidenav}
 <script>
 (function () {
   var chips = document.querySelectorAll('.kwchip');
-  var views = document.querySelectorAll('.kwview');
   var nameEl = document.getElementById('kwname');
   var countEl = document.getElementById('kwcount');
+  var hintEl = document.getElementById('kwhint');
+
+  function viewOf(g) {
+    return document.querySelector('.kwview[data-g="' + g + '"]');
+  }
+  function showView(g) {
+    document.querySelectorAll('.kwview').forEach(function (v) { v.hidden = v.getAttribute('data-g') !== g; });
+  }
+  function selectChip(b) {
+    chips.forEach(function (x) { x.classList.toggle('active', x === b); });
+    showView(b.getAttribute('data-g'));
+    if (nameEl) nameEl.textContent = b.getAttribute('data-label');
+    if (countEl) countEl.textContent = b.getAttribute('data-note');
+  }
+
+  /* 按需检索：点未检索的关键词 → 后台跑这组 → 回填结果 */
+  var running = {};
+  function runGroup(g, b) {
+    if (running[g]) return;
+    running[g] = true;
+    var label = b.getAttribute('data-label');
+    var view = viewOf(g);
+    b.classList.add('loading');
+    b.setAttribute('data-note', '搜索中…');
+    if (countEl) countEl.textContent = '搜索中…';
+    if (view) {
+      view.setAttribute('data-loaded', '1');
+      var box = view.querySelector('.kwpending');
+      if (box) {
+        box.innerHTML = '<p class="kwpendmsg"><span class="spinner"></span>正在检索「' + label + '」…（API 层 + 五家审计 + 口碑，约 30–90 秒）</p>';
+      }
+    }
+    fetch('/api/group/' + encodeURIComponent(g))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        running[g] = false;
+        b.classList.remove('loading');
+        if (!d || !d.ok) {
+          if (view) {
+            var box2 = view.querySelector('.kwpending');
+            if (box2) box2.innerHTML = '<p class="kwpendmsg err">检索失败：' + ((d && d.error) || '未知错误') + '</p>';
+          }
+          return;
+        }
+        /* 回填这组的视图 */
+        var old = viewOf(g);
+        if (old && d.html) {
+          var tmp = document.createElement('div');
+          tmp.innerHTML = d.html;
+          var fresh = tmp.querySelector('.kwview');
+          if (fresh && old.parentNode) old.parentNode.replaceChild(fresh, old);
+        }
+        /* 更新按钮上的统计 */
+        b.setAttribute('data-note', d.note || '');
+        b.setAttribute('data-loaded', '1');
+        b.classList.remove('lazy');
+        var em = b.querySelector('em.pend');
+        if (em) em.parentNode.removeChild(em);
+        var sp = b.querySelector('span');
+        if (sp) sp.textContent = d.note || '';
+        /* 刷新「其余」与「待补」两张全局表 */
+        if (typeof d.restHtml === 'string') {
+          var rb = document.getElementById('restbody');
+          if (rb) rb.innerHTML = d.restHtml;
+          var rc = document.getElementById('restcount');
+          if (rc) rc.textContent = (d.restCount || 0) + ' 条';
+          var pb = document.getElementById('pendingbody');
+          if (pb) pb.innerHTML = d.pendingHtml || '';
+          var pc = document.getElementById('pendingcount');
+          if (pc) pc.textContent = (d.pendingCount || 0) + ' 条 · 不参与排名';
+          /* 侧栏计数同步 */
+          var nv = document.querySelector('[data-navn="#others"] .n');
+          if (nv) nv.textContent = d.restCount || 0;
+          var np = document.querySelector('[data-navn="#pending"] .n');
+          if (np) np.textContent = d.pendingCount || 0;
+        }
+        if (hintEl) {
+          var left = document.querySelectorAll('.kwchip[data-loaded="0"]').length;
+          hintEl.innerHTML = left
+            ? '点上面的关键词可切换结果。其中 <b>' + left + '</b> 组还没检索，点一下才会按需搜索（页面会提示「搜索中」）。'
+            : '点上面的关键词可切换结果。每个关键词都单独搜过，切换后显示该组自己的命中与评分。';
+        }
+        selectChip(b);
+        var head = document.getElementById('top10');
+        if (head) head.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      })
+      .catch(function (e) {
+        running[g] = false;
+        b.classList.remove('loading');
+        if (view) {
+          var box3 = view.querySelector('.kwpending');
+          if (box3) box3.innerHTML = '<p class="kwpendmsg err">检索失败：' + e.message + '</p>';
+        }
+      });
+  }
+
   chips.forEach(function (b) {
     b.addEventListener('click', function () {
       var g = b.getAttribute('data-g');
-      chips.forEach(function (x) { x.classList.toggle('active', x === b); });
-      views.forEach(function (v) { v.hidden = v.getAttribute('data-g') !== g; });
-      if (nameEl) nameEl.textContent = b.getAttribute('data-label');
-      if (countEl) countEl.textContent = b.getAttribute('data-note');
+      selectChip(b);
+      if (b.getAttribute('data-loaded') === '0') {
+        runGroup(g, b);
+        return;
+      }
       var head = document.getElementById('top10');
       if (head) head.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
+
+  /* 视图里的「检索这组」按钮 */
+  document.querySelectorAll('.kwrun').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var g = btn.getAttribute('data-run');
+      var b = document.querySelector('.kwchip[data-g="' + g + '"]');
+      if (b) { selectChip(b); runGroup(g, b); }
+    });
+  });
+
   // 滚动高亮：哪个区块在视野里就点亮对应的侧栏条目
   var links = Array.prototype.slice.call(document.querySelectorAll('.sidenav a'));
   if (links.length && 'IntersectionObserver' in window) {
@@ -3435,7 +3634,7 @@ async function mainKw() {
   // 3) 逐组搜索
   const all = [];
   const groupResults = {};
-  for (const g of analysis.groups) {
+  const searchGroup = async (g) => {
     const gStart = Date.now();
     console.error(`\n🔍 [${g.id}] 关键词：${g.label}`);
     const res = [];
@@ -3450,10 +3649,21 @@ async function mainKw() {
       }
       console.error(`${r.items.length} 条 / ${((Date.now() - t0) / 1000).toFixed(1)}s ${r.note ? `(${r.note})` : ''}`);
       res.push({ keyword: g.label, groupId: g.id, ...r });
-      all.push({ keyword: g.label, groupId: g.id, ...r });
     }
     groupResults[g.id] = res;
     mark(`检索 ${g.label}`, Date.now() - gStart);
+    return res;
+  };
+
+  /* --serve 模式：只检索最佳组，其余组等用户点开再搜（省 7/8 的请求与时间） */
+  const lazyMode = SERVE_PORT > 0;
+  const groupsToSearch = lazyMode ? [best] : analysis.groups;
+  for (const g of groupsToSearch) {
+    const res = await searchGroup(g);
+    for (const r of res) all.push(r);
+  }
+  if (lazyMode && analysis.groups.length > 1) {
+    console.error(`\n⏭  已跳过 ${analysis.groups.length - 1} 组（--serve 按需检索模式）`);
   }
 
   // 4) 浏览器层只对选中的那组跑（最贵）
@@ -3468,11 +3678,14 @@ async function mainKw() {
 
   const curated = curate(all, browserResults);
   const groupCur = {};
-  for (const g of analysis.groups) groupCur[g.id] = curate(groupResults[g.id], []);
+  // 未检索的组（--serve 模式）给空分档，等按需检索时再补
+  for (const g of analysis.groups) groupCur[g.id] = curate(groupResults[g.id] || [], []);
 
   // 5) 审计 + 口碑（对合并候选集做一次，所有组共享）
   let auditRows = null;
   let reputationRows = null;
+  const auditMemo = new Map();     // 跨组复用审计结果（同一仓库不重复请求）
+  const repMemo = new Map();       // 跨组复用口碑结果
   if (AUDIT) {
     console.error('  → 安全评测 (skills.sh 审计 API) ...');
     const targets = [
@@ -3487,12 +3700,12 @@ async function mainKw() {
       })
       .slice(0, KW_CANDIDATES);
     const aStart = Date.now();
-    auditRows = await auditSkills(targets);
+    auditRows = await auditSkills(targets, auditMemo);
     mark('安全评测', Date.now() - aStart);
     console.error(`  完成，${auditRows.length} 条（其中 ${auditRows.filter((r) => r.audits.length).length} 条有审计记录）`);
     console.error('  → 人工评价（GitHub / ClawHub / SkillsReview）...');
     const rStart = Date.now();
-    reputationRows = await collectReputation(auditRows);
+    reputationRows = await collectReputation(auditRows, repMemo);
     mark('人工评价', Date.now() - rStart);
     console.error(`  完成，${reputationRows.length} 条`);
   }
@@ -3507,12 +3720,12 @@ async function mainKw() {
     }
     return '';
   };
-  const groupViews = analysis.groups.map((g) => {
-    const c = groupCur[g.id];
+  /** 由「某组的分档 + 口碑映射」算出该组视图（命中条目、评分、TOP 排序） */
+  const buildGroupView = (g, c, repMap) => {
     const entries = [...c.tiers.top, ...c.tiers.secondary, ...c.tiers.review, ...c.tiers.caution]
       .sort((a, b) => b.installs - a.installs);
-    const all = entries.map((e) => {
-      const rep = repByKey.get(keyOf(e)) || null;
+    const items0 = entries.map((e) => {
+      const rep = repMap.get(keyOf(e)) || null;
       return {
         name: e.name, repo: e.repo || '', owner: e.owner || '', link: e.link || '',
         installs: e.installs, desc: e.desc || '', tier: tierOf(c, e), rep,
@@ -3522,7 +3735,7 @@ async function mainKw() {
       };
     });
     // 有第三方评分的排前面（TOP10 才有内容），其余按安装量
-    const items = all
+    const items = items0
       .sort((a, b) => ((b.combined === null ? 0 : 1) - (a.combined === null ? 0 : 1))
         || ((b.combined ?? 0) - (a.combined ?? 0)) || (b.installs - a.installs))
       .slice(0, KW_LIMIT);
@@ -3530,7 +3743,18 @@ async function mainKw() {
       id: g.id, label: g.label, note: g.note, score: g.finalScore, reasons: g.reasons,
       best: g.id === best.id, hits: entries.length,
       scored: items.filter((i) => i.combined !== null).length, items,
+      loaded: true,
     };
+  };
+  const groupViews = analysis.groups.map((g) => {
+    if (lazyMode && g.id !== best.id) {
+      // 未检索：只给分析信息，命中数留空，页面显示「点击后按需检索」
+      return {
+        id: g.id, label: g.label, note: g.note, score: g.finalScore, reasons: g.reasons,
+        best: false, hits: 0, scored: 0, items: [], loaded: false,
+      };
+    }
+    return buildGroupView(g, groupCur[g.id], repByKey);
   });
 
   // 7) 关键词清单补上实际命中数
@@ -3622,7 +3846,8 @@ async function mainKw() {
       }, usageSnapshot(Date.now() - runStart, readUsageFile(USAGE_FILE)), freshRows, sourcesInfo(), conclusion);
       writeFileSync(HTML_OUT, mergedHtml);
       console.error(`HTML 已写入 ${HTML_OUT}`);
-      if (FLAGS.has('--open')) {
+      /* --serve：页面要靠本地服务才能按需检索，不能用 file:// 打开（服务起来后开 URL） */
+      if (FLAGS.has('--open') && !lazyMode) {
         console.error(openInBrowser(HTML_OUT) ? `已在浏览器打开 ${HTML_OUT}` : `打开失败（可手动打开 ${HTML_OUT}）`);
       }
     }
@@ -3641,6 +3866,133 @@ async function mainKw() {
     console.error(`\n结构化输出已写入 ${OUT_DIR}（${written.length} 个文件）`);
     for (const p of written) console.error(`  · ${p}`);
   }
+
+  /* --serve：起本地服务，其它关键词点一下才检索 */
+  if (lazyMode) {
+    await startServeServer({
+      port: SERVE_PORT,
+      htmlPath: HTML_OUT,
+      analysis, best, groupViews, searchGroup, buildGroupView,
+      auditMemo, repMemo, all, groupCur,
+      initialRows: reputationRows || [],
+    });
+  }
+}
+
+/**
+ * 本地服务：页面点其它关键词时按需检索。
+ * 只监听 127.0.0.1，不对外暴露；检索到的结果实时渲染成 HTML 回填页面。
+ */
+async function startServeServer(ctx) {
+  const { port, htmlPath, analysis, best, groupViews, searchGroup, buildGroupView, auditMemo, repMemo, all, groupCur, initialRows } = ctx;
+  const byId = new Map();
+  for (const v of groupViews) byId.set(v.id, v);
+  const analysisById = new Map();
+  for (const g of analysis.groups) analysisById.set(g.id, g);
+  const inflight = new Map();
+  /* 已加载各组的口碑结果累积：用于刷新「其余」「待补」两张全局表 */
+  const loadedRows = [];
+  const seenRows = new Set();
+  const addRows = (rows) => {
+    for (const r of rows || []) {
+      const k = `${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`;
+      if (seenRows.has(k)) continue;
+      seenRows.add(k);
+      loadedRows.push(r);
+    }
+  };
+  addRows(initialRows);
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    const send = (code, type, body) => {
+      res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+      res.end(body);
+    };
+    try {
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        if (!htmlPath || !existsSync(htmlPath)) return send(404, 'text/plain; charset=utf-8', '结果页不存在');
+        return send(200, 'text/html; charset=utf-8', readFileSync(htmlPath, 'utf8'));
+      }
+      const m = url.pathname.match(/^\/api\/group\/([A-Za-z0-9_-]+)$/);
+      if (!m) return send(404, 'text/plain; charset=utf-8', 'not found');
+      const gid = m[1];
+      const g = analysisById.get(gid);
+      if (!g) return send(404, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: '没有这一组关键词' }));
+
+      const payloadOf = (view) => {
+        const scoredCount = loadedRows.filter((r) => r.combined !== null).length;
+        return {
+          ok: true,
+          html: renderGroupView(view),
+          note: `${view.hits} 条命中 · ${view.scored} 条有第三方评分`,
+          restHtml: renderRestTable(loadedRows),
+          pendingHtml: renderPendingTable(loadedRows),
+          restCount: Math.max(0, scoredCount - 10),
+          pendingCount: loadedRows.filter((r) => r.combined === null).length,
+        };
+      };
+
+      // 已经检索过 → 直接返回缓存
+      const cached = byId.get(gid);
+      if (cached && cached.loaded) return send(200, 'application/json; charset=utf-8', JSON.stringify(payloadOf(cached)));
+      // 正在检索 → 等同一个 promise，避免重复请求
+      if (inflight.has(gid)) {
+        const view = await inflight.get(gid);
+        return send(200, 'application/json; charset=utf-8', JSON.stringify(payloadOf(view)));
+      }
+
+      const p = (async () => {
+        console.error(`\n🔎 按需检索：[${g.id}] ${g.label}`);
+        const res2 = await searchGroup(g);
+        for (const r of res2) if (!all.some((x) => x.groupId === g.id && x.source === r.source)) all.push(r);
+        const cur = curate(res2, []);
+        groupCur[g.id] = cur;
+
+        let repMap = repMemo;
+        if (AUDIT) {
+          const targets = [
+            ...cur.tiers.top.map((e) => ({ ...e, tier: '首选' })),
+            ...cur.tiers.secondary.map((e) => ({ ...e, tier: '补强' })),
+            ...cur.tiers.review.map((e) => ({ ...e, tier: '需自审' })),
+          ]
+            .sort((a, b) => {
+              const rank = { 首选: 0, 补强: 1, 需自审: 2 };
+              return (rank[a.tier] - rank[b.tier]) || (b.installs - a.installs);
+            })
+            .slice(0, KW_CANDIDATES);
+          const ar = await auditSkills(targets, auditMemo);
+          const rr = await collectReputation(ar, repMemo);
+          addRows(rr);
+          repMap = new Map();
+          for (const r of rr) repMap.set(`${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`, r);
+        }
+        const view = buildGroupView(g, cur, repMap);
+        byId.set(gid, view);
+        console.error(`  完成，${view.hits} 条命中 · ${view.scored} 条有第三方评分`);
+        return view;
+      })();
+      inflight.set(gid, p);
+      try {
+        const view = await p;
+        return send(200, 'application/json; charset=utf-8', JSON.stringify(payloadOf(view)));
+      } finally {
+        inflight.delete(gid);
+      }
+    } catch (e) {
+      console.error(`按需检索失败：${e && e.message ? e.message : e}`);
+      return send(500, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e) }));
+    }
+  });
+
+  await new Promise((resolve2) => server.listen(port, '127.0.0.1', resolve2));
+  console.error(`\n🌐 本地服务已启动：http://127.0.0.1:${port}/`);
+  console.error('   页面上其它关键词点一下才会检索（会提示「搜索中…」）；按 Ctrl+C 停止服务。');
+  try {
+    const p = spawn('open', [`http://127.0.0.1:${port}/`], { detached: true, stdio: 'ignore' });
+    p.on('error', () => { /* 没装默认浏览器就算了 */ });
+    p.unref();
+  } catch { /* 忽略 */ }
 }
 
 function renderMarkdown(all, browserResults) {

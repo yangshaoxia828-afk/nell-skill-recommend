@@ -67,8 +67,9 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--open` 必加：跑完自动用系统默认浏览器打开结果页，用户不用自己找文件；
 - `--out-dir <目录>`：**结构化输出**——同一个关键词的产物放一个文件夹，每个关键词各存一份（`索引.md` / `关键词清单.md` / `推荐页.html` 总览 + 每个关键词一个子文件夹，含它自己的 `关键词.md`·`推荐页.html`·`扫描结果.md`·`结果.json`）。配 `--render` 可以不重新检索就重组目录。
 - `--stdout <full|summary|quiet>`：**控制标准输出，默认 `summary`**——只打印需求、关键词候选、TOP10 表与明细、产出文件路径、本次消耗；`full` 打印整份 Markdown（会灌满上下文，按需再用）；`quiet` 完全不打印。完整 Markdown 始终写进 `--md`，不受这个选项影响。
+- `--serve [端口]`：**按需检索**——首屏只搜最佳关键词组，其余组在页面上点一下才检索（页面显示「正在检索…」），省掉 7/8 的请求与时间。启动本地服务并自动开浏览器，Ctrl+C 停止；不加这个选项则所有组一次搜完，页面是纯静态单文件。
 
-其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--curate` `--no-browser` 等）见 `references/script-usage.md`。
+其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`。
 
 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；关键词组越多耗时越长。
 
