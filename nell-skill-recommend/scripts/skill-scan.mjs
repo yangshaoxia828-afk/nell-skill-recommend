@@ -44,7 +44,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve', '--kw-confirm-file']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve', '--kw-confirm-file', '--extra-candidates']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -64,6 +64,7 @@ let OUT_DIR = null;
 let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避免整份 md 灌进模型上下文）
 let KW_PICK = '';              // --kw-pick <组id或关键词>：手动指定选中组，覆盖评分自动选优
 let KW_CONFIRM_FILE = null;    // --kw-confirm-file <path>：待确认关键词文件落盘位置
+let EXTRA_CANDIDATES = null;  // --extra-candidates <file>：网页搜索兜底候选（直接进审计与排名）
 let SERVE_PORT = 0;            // --serve [端口]：启动本地服务，其它关键词点击后按需检索
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -87,6 +88,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--stdout') STDOUT_MODE = (v === 'full' || v === 'quiet') ? v : 'summary';
     else if (a === '--kw-pick') KW_PICK = v || '';
     else if (a === '--kw-confirm-file') KW_CONFIRM_FILE = v || null;
+    else if (a === '--extra-candidates') EXTRA_CANDIDATES = v || null;
     else if (a === '--serve') SERVE_PORT = Number(v) > 0 ? Number(v) : 8977;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -385,6 +387,10 @@ const BUILTIN_SOURCES = [
   { name: 'GitHub API', url: 'https://github.com', category: '人工评价', kind: 'api', status: '已接入' },
   { name: 'SkillsReview', url: 'https://skills-review.com', category: '人工评价', kind: 'api', status: '已接入' },
   { name: 'skills.sh 五家审计', url: 'https://skills.sh', category: '第三方打分', kind: 'api', status: '已接入' },
+  { name: 'GitHub 仓库搜索（中文）', url: 'https://github.com', category: '中文生态', kind: 'api', status: '已接入（含中文关键词才启用）' },
+  { name: 'CSDN 文章搜索', url: 'https://so.csdn.net', category: '中文社区', kind: 'api', status: '已接入（线索，不参与评分）' },
+  { name: 'B站视频搜索', url: 'https://search.bilibili.com', category: '中文社区', kind: 'api', status: '已接入（线索，需 buvid3 cookie）' },
+  { name: '少数派 / HelloGitHub / 阮一峰 RSS', url: 'https://sspai.com/feed', category: '中文社区', kind: 'snapshot', status: '已接入（线索，关键词过滤）' },
 ];
 
 /**
@@ -1608,6 +1614,45 @@ function curate(all, browserResults) {
         e.verdict = it.score?.verdict || e.verdict;
         e.srcs.add('KillerSkills');
       }
+    } else if (s.source === 'GitHub 仓库搜索') {
+      for (const it of s.items) {
+        const owner = (it.repo || '').split('/')[0];
+        const e = get(`${owner}/${it.name}`.toLowerCase());
+        e.name = it.name; e.owner = owner;
+        e.repo = e.repo || it.repo || '';
+        e.installs = Math.max(e.installs, numOf(it.installs));
+        e.link = e.link || it.link;
+        e.desc = e.desc || it.summary || '';
+        e.ghStars = numOf(it.ghStars) || e.ghStars;
+        e.ghSearch = true;
+        e.srcs.add('GitHub 仓库搜索');
+      }
+    } else if (s.source === '中文社区') {
+      for (const it of s.items) {
+        if (!it.repo) continue;
+        const owner = (it.repo || '').split('/')[0];
+        const e = get(`${owner}/${it.name}`.toLowerCase());
+        e.name = it.name; e.owner = owner;
+        e.repo = e.repo || it.repo || '';
+        e.installs = Math.max(e.installs, numOf(it.installs));
+        e.link = e.link || it.link;
+        e.desc = e.desc || it.summary || '';
+        e.cn = true;
+        e.cnSite = it.cnSite || '中文社区';
+        e.srcs.add('中文社区');
+      }
+    } else if (s.source === '外部候选') {
+      for (const it of s.items) {
+        if (!it.repo) continue;
+        const owner = (it.repo || '').split('/')[0];
+        const e = get(`${owner}/${it.name}`.toLowerCase());
+        e.name = it.name; e.owner = owner;
+        e.repo = e.repo || it.repo || '';
+        e.link = e.link || it.link;
+        e.desc = e.desc || it.summary || '';
+        e.external = true;
+        e.srcs.add('外部候选');
+      }
     }
   }
 
@@ -1638,6 +1683,7 @@ function curate(all, browserResults) {
       continue;
     }
     if (!e.verdict) {
+      if (e.ghSearch || e.cn || e.external) { tiers.review.push(e); continue; }   // 中文 / 外部来源：没有安装量口径，但一定要送审计
       if (e.installs >= CURATE.minReviewInstalls) tiers.review.push(e);
       else tiers.longTail.push(e);
     }
@@ -1951,37 +1997,47 @@ async function ghSkillDesc(repo, slug) {
   const tc = cacheRead(tk, 24);
   if (tc) { try { paths = JSON.parse(tc); } catch { /* ignore */ } }
   if (!paths) {
-    const t = await getJSON(`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`);
-    if (t && Array.isArray(t.tree)) {
-      paths = t.tree.map((x) => x.path).filter((p) => p.toLowerCase().endsWith('skill.md'));
-      cacheWrite(tk, JSON.stringify(paths));
+    try {
+      const t = await getJSON(`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`);
+      if (t && Array.isArray(t.tree)) {
+        paths = t.tree.map((x) => x.path).filter((p) => p.toLowerCase().endsWith('skill.md'));
+        cacheWrite(tk, JSON.stringify(paths));
+      }
+    } catch (e) {
+      if (e && e.rateLimited) throw e;   // 限流交给上层处理
+      return '';                            // 其它错误不致命：描述拿不到就算了
     }
   }
   let desc = '';
   const path = paths && paths.find((p) => p.includes(`/${slug}/`) || p.startsWith(`${slug}/`));
   if (path) {
-    const cont = await getJSON(`https://api.github.com/repos/${repo}/contents/${path}`);
-    if (cont && cont.content) {
-      const txt = Buffer.from(cont.content, 'base64').toString('utf8');
-      const fm = txt.match(/^---\s*\n([\s\S]*?)\n---/);
-      if (fm) {
-        const lines = fm[1].split('\n');
-        const di = lines.findIndex((l) => /^description:\s*/.test(l));
-        if (di >= 0) {
-          let v = lines[di].replace(/^description:\s*/, '').trim();
-          if (/^[>|][+-]?$/.test(v)) {
-            const buf = [];
-            for (let i = di + 1; i < lines.length && /^\s+/.test(lines[i]); i++) buf.push(lines[i].trim());
-            v = buf.join(' ');
+    try {
+      const cont = await getJSON(`https://api.github.com/repos/${repo}/contents/${path}`);
+      if (cont && cont.content) {
+        const txt = Buffer.from(cont.content, 'base64').toString('utf8');
+        const fm = txt.match(/^---\s*\n([\s\S]*?)\n---/);
+        if (fm) {
+          const lines = fm[1].split('\n');
+          const di = lines.findIndex((l) => /^description:\s*/.test(l));
+          if (di >= 0) {
+            let v = lines[di].replace(/^description:\s*/, '').trim();
+            if (/^[>|][+-]?$/.test(v)) {
+              const buf = [];
+              for (let i = di + 1; i < lines.length && /^\s+/.test(lines[i]); i++) buf.push(lines[i].trim());
+              v = buf.join(' ');
+            }
+            desc = v.replace(/^['"]|['"]$/g, '').replace(/\s+/g, ' ').trim();
           }
-          desc = v.replace(/^['"]|['"]$/g, '').replace(/\s+/g, ' ').trim();
+        }
+        if (!desc) {
+          const body = txt.replace(/^---[\s\S]*?---/, '').trim();
+          const para = body.split('\n\n').map((x) => x.trim()).find((x) => x && !x.startsWith('#'));
+          desc = para ? para.replace(/\s+/g, ' ').slice(0, 160) : '';
         }
       }
-      if (!desc) {
-        const body = txt.replace(/^---[\s\S]*?---/, '').trim();
-        const para = body.split('\n\n').map((x) => x.trim()).find((x) => x && !x.startsWith('#'));
-        desc = para ? para.replace(/\s+/g, ' ').slice(0, 160) : '';
-      }
+    } catch (e) {
+      /* 描述拿不到就算了，不让整轮挂掉 */
+      desc = '';
     }
   }
   desc = desc.slice(0, 160);
@@ -2062,11 +2118,22 @@ async function translateToZh(text) {
  *  memo：可选的 Map（键 owner/name），跨关键词组复用，避免重复请求 GitHub */
 async function collectReputation(auditRows, memo = null) {
   const out = [];
+  let ghLimited = false;     // GitHub 限流后不再发请求，整轮继续跑（不因为配额把整轮结果丢掉）
   for (const r of auditRows) {
     const memoKey = `${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`;
     if (memo && memo.has(memoKey)) { out.push(memo.get(memoKey)); continue; }
     const rep = {};
-    if (r.repo) rep.github = await ghRepo(r.repo);
+    let ghNote = '';
+    if (r.repo && !ghLimited) {
+      try {
+        rep.github = await ghRepo(r.repo);
+      } catch (e) {
+        if (e && e.rateLimited) { ghLimited = true; ghNote = 'GitHub API 限流（未认证 60 次/小时），本条起 GitHub 口碑缺失'; }
+        else ghNote = `GitHub 读取失败：${e.message}`;
+      }
+    } else if (r.repo && ghLimited) {
+      ghNote = 'GitHub API 限流，口碑信号缺失';
+    }
     if (r.owner && !r.repo) rep.clawhub = await clawhubStats(r.owner, r.name);
     rep.skillsReview = await skillsReview(r.name);
     const scored = auditScore(r);
@@ -2081,11 +2148,12 @@ async function collectReputation(auditRows, memo = null) {
         gen: providerCell(r, 'Gen Agent Trust Hub'), socket: providerCell(r, 'Socket'), snyk: providerCell(r, 'Snyk'),
         runlayer: providerCell(r, 'Runlayer'), zeroleaks: providerCell(r, 'ZeroLeaks'),
       },
-      reputation: rep, reputationScore: repScore, combined,
+      reputation: rep, reputationScore: repScore, combined, note: ghNote,
     };
     if (memo) memo.set(memoKey, row);
     out.push(row);
   }
+  if (ghLimited) console.error('  ⚠️ GitHub API 限流：口碑信号缺失，但安全分与结果照常输出（可设 GITHUB_TOKEN 提升到 5000 次/小时）');
   return out;
 }
 
@@ -2553,6 +2621,23 @@ function renderGroupView(g, opts = {}) {
         <td class="small">${htmlEsc(i.rep ? (zhOf(i.rep.desc, i.rep.descZh) || i.rep.desc || '') : (zhOf(i.desc) || i.desc || ''))}</td>
       </tr>`).join('');
 
+  const cnLeads = g.cnLeads || [];
+  const cnSection = cnLeads.length ? `
+        <details>
+          <summary>中文社区线索<span class="s">${cnLeads.length} 条 · 中文来源</span></summary>
+          <p class="note">中文社区里提到过的内容（文章 / 视频）。没有指向具体 skill 仓库的条目<b>不参与评分</b>——这是「中文视角下大家在用什么」的线索；带 GitHub 仓库的已经转成候选并送去审计打分。</p>
+          <table>
+            <thead><tr><th>来源</th><th>标题</th><th>作者</th><th class="n">播放/浏览</th><th>相关仓库</th></tr></thead>
+            <tbody>${cnLeads.map((l) => `<tr>
+              <td class="small">${htmlEsc(l.site)}</td>
+              <td><a href="${htmlEsc(l.link || '#')}" target="_blank" rel="noopener">${htmlEsc(l.title)}</a><div class="small">${htmlEsc((l.summary || '').slice(0, 90))}</div></td>
+              <td class="small">${htmlEsc(l.author)}</td>
+              <td class="n">${l.views ? Number(l.views).toLocaleString('en-US') : '—'}</td>
+              <td class="small">${(l.repos || []).map((r) => `<a href="https://github.com/${htmlEsc(r)}" target="_blank" rel="noopener">${htmlEsc(r)}</a>`).join('、') || '—'}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </details>` : '';
+
   return `<div class="kwview" data-g="${htmlEsc(g.id)}" data-loaded="1"${g.best ? '' : ' hidden'}>
         <p class="kwmeta">分析分 ${g.score}${g.note ? `　·　${htmlEsc(g.note)}` : ''}</p>
         ${renderReasonsBlock(g)}
@@ -2560,6 +2645,7 @@ function renderGroupView(g, opts = {}) {
     ? `<h3>该组 TOP${Math.min(10, scored.length)}（按综合分）</h3>${scored.slice(0, 10).map((i) => htmlSkillCard(i.rep, scored.slice(0, 10).indexOf(i))).join('')}`
     : '<p class="note">该组命中的技能都没有第三方审计记录，按约定不下载源码、不参与评分。</p>'}
         ${unscored.length ? `<p class="note">该组另有 ${unscored.length} 条待补安全评分（不参与排名）：${unscored.map((i) => i.name).slice(0, 6).join('、')}${unscored.length > 6 ? ' 等' : ''}</p>` : ''}
+        ${cnSection}
         <details open>
           <summary>该组命中明细<span class="s">${items.length} 条</span></summary>
           <table>
@@ -3540,6 +3626,316 @@ function writeStructuredOutput(opts) {
 
 /* ───────────────────────── 主流程 ───────────────────────── */
 
+/* ─────────────────── 中文增强源（实测可达的那些） ─────────────────── */
+
+/** 中文关键词切词：整串 + 每个 CJK 片段（够用即可，不做分词器） */
+function cjkTokens(s) {
+  const text = String(s || '').toLowerCase().trim();
+  const out = new Set();
+  if (!text) return [];
+  if (hasCJK(text)) {
+    out.add(text.replace(/\s+/g, ''));
+    for (const run of text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g) || []) {
+      if (run.length >= 2 && run.length <= 8) out.add(run);
+    }
+  }
+  for (const t of kwTokens(text)) out.add(t);
+  return [...out];
+}
+
+/** 去掉 XML/HTML 标签与常见实体 */
+function stripMarkup(s) {
+  return String(s || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** 极简 RSS/Atom 条目解析 */
+function parseFeedItems(xml, limit = 20) {
+  const items = [];
+  const blocks = xml.match(/<(item|entry)[\s\S]*?<\/\1>/g) || [];
+  for (const b of blocks) {
+    const t = stripMarkup((b.match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1] || '');
+    const l = stripMarkup((b.match(/<link[^>]*>([\s\S]*?)<\/link>/) || [])[1] || '')
+      || ((b.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '');
+    const d = stripMarkup((b.match(/<(description|summary|content)[^>]*>([\s\S]*?)<\/\1>/) || [])[2] || '');
+    if (!t) continue;
+    items.push({ title: t, link: l, desc: d.slice(0, 220) });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+/** 本次运行里中文增强可用的 GitHub 调用预算（未认证 60 次/小时，别把口碑层的配额吃光） */
+let GH_CN_BUDGET = 20;
+
+/**
+ * 仓库里到底有哪些 skill：从 SKILL.md 路径反推 slug
+ * （根目录 SKILL.md → 仓库名；子目录 skills/x/SKILL.md → x，和 skills.sh 的 slug 口径一致）
+ */
+async function resolveSkillSlugs(repo) {
+  if (!repo || !repo.includes('/')) return [];
+  const tk = `tree-${repo.replace('/', '__')}`;
+  let paths = null;
+  const tc = cacheRead(tk, 24);
+  if (tc) { try { paths = JSON.parse(tc); } catch { /* ignore */ } }
+  if (!paths) {
+    const t = await getJSON(`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`);
+    if (t && Array.isArray(t.tree)) {
+      paths = t.tree.map((x) => x.path).filter((p) => String(p).toLowerCase().endsWith('skill.md'));
+      cacheWrite(tk, JSON.stringify(paths));
+    } else {
+      return [];
+    }
+  }
+  const slugs = [];
+  for (const p of paths) {
+    const parts = String(p).split('/');
+    parts.pop();
+    const slug = parts.length ? parts[parts.length - 1] : repo.split('/').pop();
+    if (slug && !slugs.includes(slug)) slugs.push(slug);
+  }
+  return slugs;
+}
+
+/** 从一段文本里抠出 GitHub 仓库（owner/repo） */
+function extractRepos(text) {
+  const out = [];
+  const re = /github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/g;
+  let m;
+  while ((m = re.exec(String(text || '')))) {
+    const repo = `${m[1]}/${m[2]}`.replace(/\.git$/, '');
+    if (!/^(shields\.io|github\.com)$/.test(m[1]) && !out.includes(repo)) out.push(repo);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/**
+ * GitHub 仓库搜索：中文关键词也能命中中文命名的仓库。
+ * 命中的仓库再解析出真实 skill slug，才能去审计、才能进排名。
+ */
+async function searchGitHubRepos(kw, opts = {}) {
+  const out = { source: 'GitHub 仓库搜索', items: [], note: '' };
+  const repoLimit = opts.repoLimit || 4;
+  const perRepo = opts.perRepo || 2;
+  if (GH_CN_BUDGET <= 0) { out.note = '本次 GitHub 调用预算用尽，中文仓库搜索跳过'; return out; }
+  GH_CN_BUDGET -= 1;
+  const queries = [kw];
+  let d = await getJSON(`https://api.github.com/search/repositories?q=${encodeURIComponent(queries[0])}&sort=stars&order=desc&per_page=${repoLimit}`);
+  if (!d || !Array.isArray(d.items)) { out.note = 'GitHub 搜索 API 无响应'; return out; }
+  let repos = 0; let skills = 0;
+  const tryRepo = async (r) => {
+    if (repos >= repoLimit) return;
+    if (GH_CN_BUDGET <= 0) return;
+    repos += 1;
+    GH_CN_BUDGET -= 1;
+    const slugs = await resolveSkillSlugs(r.full_name);
+    if (!slugs.length) return;
+    for (const slug of slugs.slice(0, perRepo)) {
+      skills += 1;
+      out.items.push({
+        name: slug,
+        repo: r.full_name,
+        owner: (r.owner && r.owner.login) || String(r.full_name).split('/')[0],
+        link: `https://github.com/${r.full_name}`,
+        summary: r.description || '',
+        ghStars: r.stargazers_count || 0,
+        ghSearch: true,
+      });
+    }
+  };
+  for (const r of d.items) await tryRepo(r);
+  /* 宽泛查询没解析出 skill 时，再补一次更精确的查询（多一个 skill 词） */
+  if (!skills && GH_CN_BUDGET > 0) {
+    GH_CN_BUDGET -= 1;
+    const d2 = await getJSON(`https://api.github.com/search/repositories?q=${encodeURIComponent(`${kw} skill`)}&sort=stars&order=desc&per_page=${repoLimit}`);
+    for (const r of (d2 && d2.items) || []) {
+      if (out.items.some((x) => x.repo === r.full_name)) continue;
+      await tryRepo(r);
+    }
+    if (d2) out.note += `；补充查询「${kw} skill」命中 ${d2.total_count ?? '?'}`;
+  }
+  out.note = `仓库搜索命中 ${d.total_count ?? '?'}，看前 ${repos} 个仓库，解析出 ${skills} 个 skill（中文命名仓库也在这条路上）${out.note}`;
+  return out;
+}
+
+/** B站搜索：需要先拿一个 buvid3 cookie，否则 412 */
+let BILI_COOKIE = '';
+async function biliCookie() {
+  if (BILI_COOKIE) return BILI_COOKIE;
+  try {
+    const r = await fetch('https://www.bilibili.com/', { headers: { 'User-Agent': UA } });
+    const sc = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
+    BILI_COOKIE = sc.map((c) => c.split(';')[0]).join('; ');
+  } catch { /* 拿不到就算了 */ }
+  return BILI_COOKIE;
+}
+
+async function searchBilibili(kw, limit = 12) {
+  const items = [];
+  const run = async (cookie) => {
+    const r = await fetch(
+      `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(kw)}&page=1`,
+      { headers: { 'User-Agent': UA, Referer: 'https://search.bilibili.com/', Cookie: cookie, Accept: 'application/json,*/*' } }
+    );
+    STATS.requests += 1;
+    const t = await r.text();
+    return { status: r.status, text: t };
+  };
+  let res = { status: 0, text: '' };
+  try {
+    res = await run(await biliCookie());
+    if (res.status === 412) {
+      /* cookie 失效：刷新一次再试 */
+      BILI_COOKIE = '';
+      res = await run(await biliCookie());
+    }
+    if (res.status !== 200) { STATS.failures += 1; return { items, note: `HTTP ${res.status}${res.status === 412 ? '（B站反爬，需要新 cookie）' : ''}` }; }
+    const j = JSON.parse(res.text);
+    const list = (j.data && j.data.result) || [];
+    for (const it of list.slice(0, limit)) {
+      const title = stripMarkup(it.title);
+      const desc = stripMarkup(it.description);
+      items.push({
+        name: title, link: it.arcurl || '', summary: desc, author: it.author || '',
+        views: it.play || 0, cn: true, cnSite: 'B站', repos: extractRepos(desc),
+      });
+    }
+    return { items, note: `命中 ${(j.data && j.data.numResults) || list.length} 条，取前 ${items.length} 条` };
+  } catch (e) {
+    STATS.failures += 1;
+    return { items, note: `失败：${e.message}` };
+  }
+}
+
+/** CSDN 文章搜索（中文技术文章） */
+async function searchCsdn(kw, limit = 12) {
+  const items = [];
+  const d = await getJSON(`https://so.csdn.net/api/v3/search?q=${encodeURIComponent(kw)}&t=all&p=1`);
+  const rv = (d && (d.result_vos || d.result)) || [];
+  for (const it of rv.slice(0, limit)) {
+    const title = stripMarkup(it.title || it.title_encoded);
+    const desc = stripMarkup(it.description || '');
+    items.push({
+      name: title, link: it.url || '', summary: desc, author: it.author || '',
+      views: it.view_num || 0, cn: true, cnSite: 'CSDN', repos: extractRepos(`${desc} ${it.url || ''}`),
+    });
+  }
+  return { items, note: `命中 ${(d && d.total) ?? '?'} 篇，取前 ${items.length} 篇` };
+}
+
+/** 中文技术社区 RSS（少数派 / HelloGitHub / 阮一峰） */
+const CN_FEEDS = [
+  { name: '少数派', url: 'https://sspai.com/feed' },
+  { name: 'HelloGitHub', url: 'https://hellogithub.com/rss' },
+  { name: '阮一峰周刊', url: 'https://www.ruanyifeng.com/blog/atom.xml' },
+];
+
+async function searchCnFeeds(kw, limit = 12) {
+  const items = [];
+  const tokens = cjkTokens(kw);
+  const hits = [];
+  for (const f of CN_FEEDS) {
+    const xml = await getText(f.url, { timeout: 20000 });
+    if (!xml) continue;
+    const parsed = parseFeedItems(xml, 40);
+    const matched = parsed.filter((it) => {
+      if (!tokens.length) return false;
+      const hay = `${it.title} ${it.desc}`.toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+    hits.push(`${f.name}：${matched.length}/${parsed.length} 条命中`);
+    for (const it of matched.slice(0, 4)) {
+      items.push({
+        name: it.title, link: it.link, summary: it.desc, author: f.name,
+        views: 0, cn: true, cnSite: f.name, repos: extractRepos(`${it.desc} ${it.link}`),
+      });
+    }
+    if (items.length >= limit) break;
+  }
+  return { items: items.slice(0, limit), note: hits.join('；') || '没有命中（社区 RSS 关键词过滤后为空）' };
+}
+
+/**
+ * 中文社区层：CSDN 文章 + B站视频 + 中文技术社区 RSS。
+ * 带 GitHub 仓库的条目会被解析成 skill 候选（能审计、能进排名）；
+ * 其余作为「中文社区线索」单独列出来，不参与评分。
+ */
+async function searchChineseCommunity(kw, opts = {}) {
+  const out = { source: '中文社区', items: [], leads: [], note: '' };
+  const notes = [];
+  const parts = await Promise.all([
+    searchCsdn(kw, opts.limit || 12),
+    searchBilibili(kw, opts.limit || 12),
+    searchCnFeeds(kw, opts.limit || 12),
+  ]);
+  const csdnNote = parts[0]; const biliNote = parts[1]; const feedNote = parts[2];
+  notes.push(`CSDN ${csdnNote.note}`, `B站 ${biliNote.note}`, `社区 RSS ${feedNote.note}`);
+
+  const all = [...csdnNote.items, ...biliNote.items, ...feedNote.items];
+  const repoSeen = new Set();
+  for (const it of all) {
+    let turned = false;
+    for (const repo of (it.repos || []).slice(0, 2)) {
+      if (repoSeen.size >= 6) break;
+      if (GH_CN_BUDGET <= 0) break;
+      repoSeen.add(repo);
+      GH_CN_BUDGET -= 1;
+      const slugs = await resolveSkillSlugs(repo);
+      if (!slugs.length) continue;
+      turned = true;
+      out.items.push({
+        name: slugs[0], repo, owner: repo.split('/')[0],
+        link: `https://github.com/${repo}`, summary: it.summary || it.name,
+        cn: true, cnSite: it.cnSite, cnFrom: it.name, cnLink: it.link,
+        ghStars: 0,
+      });
+      break;
+    }
+    if (!turned) out.leads.push(it);
+  }
+  out.note = notes.join('；');
+  return out;
+}
+
+/**
+ * 外部候选（网页搜索兜底）：JSON 数组或 {candidates:[...]}。
+ * 每条给 name / repo / url / desc 任意组合；
+ * 能定位到 GitHub 仓库的会解析出真实 skill slug，进入审计与排名；
+ * 定位不到仓库的只作为线索列出（不参与评分）。
+ */
+function loadExtraCandidates(file) {
+  const out = { items: [], leads: [], note: '' };
+  if (!file) return out;
+  let raw;
+  try { raw = JSON.parse(readFileSync(file, 'utf8')); }
+  catch (e) { out.note = `读不了 ${file}：${e.message}`; return out; }
+  const list = Array.isArray(raw) ? raw : (raw.candidates || raw.items || []);
+  for (const c of list) {
+    const repo = (c.repo && String(c.repo).includes('/')) ? String(c.repo)
+      : (extractRepos(c.url || '')[0] || '');
+    const item = {
+      name: String(c.name || '').trim(),
+      repo,
+      owner: repo ? repo.split('/')[0] : '',
+      link: c.url || (repo ? `https://github.com/${repo}` : ''),
+      summary: String(c.desc || c.note || c.description || ''),
+      external: true,
+      from: c.source || '网页搜索',
+    };
+    if (repo) out.items.push(item);
+    else out.leads.push({
+      name: item.name || '(未命名)', link: item.link, summary: item.summary,
+      author: item.from, views: 0, cnSite: item.from, repos: [],
+    });
+  }
+  out.note = `读入 ${list.length} 条候选：${out.items.length} 条可审计 / ${out.leads.length} 条只作线索`;
+  return out;
+}
+
 const SOURCES = {
   'skills.sh': searchSkillsSh,
   'ClawHub': searchClawHub,
@@ -3892,6 +4288,27 @@ async function mainKw() {
       console.error(`${r.items.length} 条 / ${((Date.now() - t0) / 1000).toFixed(1)}s ${r.note ? `(${r.note})` : ''}`);
       res.push({ keyword: g.label, groupId: g.id, ...r });
     }
+
+    /* 中文增强：关键词里带中文才跑（英文需求零额外开销、零额外配额） */
+    const cnHit = hasCJK(g.label) || (g.terms || []).some(hasCJK);
+    if (cnHit) {
+      process.stderr.write('  → GitHub 仓库搜索（中文） ... ');
+      const t1 = Date.now();
+      let gh;
+      try { gh = await searchGitHubRepos(g.label, { repoLimit: 4, perRepo: 2 }); }
+      catch (e) { gh = { source: 'GitHub 仓库搜索', items: [], note: `失败：${e.message}` }; }
+      console.error(`${gh.items.length} 条 / ${((Date.now() - t1) / 1000).toFixed(1)}s (${gh.note || ''})`);
+      res.push({ keyword: g.label, groupId: g.id, ...gh });
+
+      process.stderr.write('  → 中文社区（CSDN / B站 / RSS） ... ');
+      const t2 = Date.now();
+      let cn;
+      try { cn = await searchChineseCommunity(g.label, { limit: 12 }); }
+      catch (e) { cn = { source: '中文社区', items: [], leads: [], note: `失败：${e.message}` }; }
+      console.error(`${cn.items.length} 条候选 / ${cn.leads.length} 条线索 / ${((Date.now() - t2) / 1000).toFixed(1)}s`);
+      res.push({ keyword: g.label, groupId: g.id, ...cn });
+    }
+
     groupResults[g.id] = res;
     mark(`检索 ${g.label}`, Date.now() - gStart);
     return res;
@@ -3906,6 +4323,20 @@ async function mainKw() {
   }
   if (lazyMode && analysis.groups.length > 1) {
     console.error(`\n⏭  已跳过 ${analysis.groups.length - 1} 组（--serve 按需检索模式）`);
+  }
+
+  /* 外部候选（网页搜索兜底）：并进候选集，和普通条目一样送审计、一样进排名 */
+  if (EXTRA_CANDIDATES) {
+    const extra = loadExtraCandidates(EXTRA_CANDIDATES);
+    console.error(`\n➕ 外部候选：${extra.note}`);
+    for (const it of extra.items) {
+      const slugs = await resolveSkillSlugs(it.repo);
+      if (slugs.length) it.name = slugs[0];
+      else if (!it.name) it.name = it.repo.split('/').pop();
+    }
+    const src = { keyword: best.label, groupId: best.id, source: '外部候选', items: extra.items, leads: extra.leads, note: extra.note };
+    all.push(src);
+    if (groupResults[best.id]) groupResults[best.id].push(src);
   }
 
   // 4) 浏览器层只对选中的那组跑（最贵）
@@ -3963,7 +4394,7 @@ async function mainKw() {
     return '';
   };
   /** 由「某组的分档 + 口碑映射」算出该组视图（命中条目、评分、TOP 排序） */
-  const buildGroupView = (g, c, repMap) => {
+  const buildGroupView = (g, c, repMap, raw) => {
     const entries = [...c.tiers.top, ...c.tiers.secondary, ...c.tiers.review, ...c.tiers.caution]
       .sort((a, b) => b.installs - a.installs);
     const items0 = entries.map((e) => {
@@ -3981,10 +4412,23 @@ async function mainKw() {
       .sort((a, b) => ((b.combined === null ? 0 : 1) - (a.combined === null ? 0 : 1))
         || ((b.combined ?? 0) - (a.combined ?? 0)) || (b.installs - a.installs))
       .slice(0, KW_LIMIT);
+    /* 中文社区线索：文章 / 视频，没有仓库指向，只作线索不参与评分 */
+    const cnLeads = [];
+    for (const s of (raw || [])) {
+      if (!['中文社区', '外部候选'].includes(s.source) || !Array.isArray(s.leads)) continue;
+      for (const l of s.leads) {
+        cnLeads.push({
+          title: l.name || '', link: l.link || '', site: l.cnSite || '中文社区',
+          author: l.author || '', views: l.views || 0, summary: l.summary || '',
+          repos: (l.repos || []).slice(0, 2),
+        });
+      }
+    }
     return {
       id: g.id, label: g.label, note: g.note, score: g.finalScore, reasons: g.reasons,
       best: g.id === best.id, hits: entries.length,
       scored: items.filter((i) => i.combined !== null).length, items,
+      cnLeads: cnLeads.slice(0, 12),
       loaded: true,
     };
   };
@@ -3996,7 +4440,7 @@ async function mainKw() {
         best: false, hits: 0, scored: 0, items: [], loaded: false,
       };
     }
-    return buildGroupView(g, groupCur[g.id], repByKey);
+    return buildGroupView(g, groupCur[g.id], repByKey, groupResults[g.id]);
   });
 
   // 7) 关键词清单补上实际命中数
@@ -4210,7 +4654,7 @@ async function startServeServer(ctx) {
           repMap = new Map();
           for (const r of rr) repMap.set(`${String(r.owner || '').toLowerCase()}/${String(r.name || '').toLowerCase()}`, r);
         }
-        const view = buildGroupView(g, cur, repMap);
+        const view = buildGroupView(g, cur, repMap, groupResults[g.id]);
         byId.set(gid, view);
         console.error(`  完成，${view.hits} 条命中 · ${view.scored} 条有第三方评分`);
         return view;

@@ -19,6 +19,7 @@ loadKwFile()   读关键词组
   → analyseKeywords()  核心词命中 / 词数 / 泛化词 / 组间重叠 → 选出最优组
   → 写关键词清单文档（清单 + 分析 + 命中数）
 search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
+  → 中文增强（仅当关键词组含中文）：GitHub 仓库搜索 + 中文社区线索
   → curate()      合并去重、剔除高危/长尾/子技能噪声，分首选·补强·需自审·Caution
   → audit()       skills.sh tele/audit + 五家明细 → 综合分 + 逐条理由
   → reputation()  GitHub / ClawHub / SkillsReview → 口碑分 → 综合分 → TOP10
@@ -44,6 +45,7 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 | `--kw-pick <组id或关键词>` | **手动指定选中组**，覆盖评分自动选优（按 id 或 label 匹配，忽略大小写）——评分只是参考，模型或用户判断某组更贴需求时用它 |
 | `--kw-confirm` | **关键词先确认再检索**：只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停在确认这一步 |
 | `--kw-confirm-file <path>` | 待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`） |
+| `--extra-candidates <file>` | **网页搜索兜底候选**：JSON 数组或 `{candidates:[...]}`，每条给 `name`/`repo`/`url`/`desc`；能定位到 GitHub 仓库的解析出真实 skill slug 并进审计与排名，定位不到的只作线索 |
 | `--serve [端口]` | **按需检索模式**：只检索最佳关键词组，其余组在页面上点一下才检索（默认端口 8977）。会启动本地服务并自动打开浏览器，Ctrl+C 停止 |
 | `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
 | `--usage <file>` | 传入 token 用量 JSON，页面的「本次运行消耗」会显示（脚本自己测不到 LLM token） |
@@ -155,6 +157,29 @@ node scripts/skill-scan.mjs --kw-file keywords.待确认.json --kw-doc keywords.
 用户在阶段一之后说「用 social media niche 那组」→ 阶段二加 `--kw-pick "social media niche"`；用户说「加一组 xxx」→ 阶段一在终端里用 `!xxx`，或在待确认 JSON 里直接加一组。
 
 > `--kw-plan` 是更轻的版本（只分析、只打印表、不落待确认 JSON）；`--kw-confirm` 是带确认环节的版本。
+
+### 中文增强源与网页搜索兜底
+
+关键词组里**带中文**时，脚本自动多跑两条路（英文需求零额外开销、零额外 GitHub 配额）：
+
+| 路径 | 做什么 | 命中条目的去向 |
+|---|---|---|
+| **GitHub 仓库搜索（中文）** | `api.github.com/search/repositories?q=<中文关键词>` → 命中的仓库再用 `git/trees` 找 SKILL.md → 推出真实 skill slug | **进五家审计 + 口碑 + TOP10 排名**（中文命名的 skill 因此能被排上） |
+| **中文社区线索** | CSDN 文章搜索 / B站视频搜索 / 少数派·HelloGitHub·阮一峰 RSS | 只作**线索**（页面的「中文社区线索」折叠块），**不参与评分** |
+
+- GitHub 未认证只有 60 次/小时，口碑层也要用，所以中文增强有独立预算（每次运行 20 次）：用完就在日志里写明「本次 GitHub 调用预算用尽，中文仓库搜索跳过」；
+- 拿不到的源（搜狗微信 / 知乎 / V2EX / Gitee）与实测口径见 `chinese-sources.md`；
+- 长尾需求用网页搜索兜底：
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --extra-candidates 网页搜索候选.json --audit ...
+```
+
+```json
+[
+  { "name": "md2wechat", "repo": "geekjourneyx/md2wechat-skill", "desc": "Markdown 转微信公众号 HTML" }
+]
+```
 
 ### 按需检索模式（`--serve`）
 

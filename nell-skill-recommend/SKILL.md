@@ -88,10 +88,13 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--out-dir <目录>`：**结构化输出**——同一个关键词的产物放一个文件夹，每个关键词各存一份（`索引.md` / `关键词清单.md` / `推荐页.html` 总览 + 每个关键词一个子文件夹，含它自己的 `关键词.md`·`推荐页.html`·`扫描结果.md`·`结果.json`）。配 `--render` 可以不重新检索就重组目录。
 - `--stdout <full|summary|quiet>`：**控制标准输出，默认 `summary`**——只打印需求、关键词候选、TOP10 表与明细、产出文件路径、本次消耗；`full` 打印整份 Markdown（会灌满上下文，按需再用）；`quiet` 完全不打印。完整 Markdown 始终写进 `--md`，不受这个选项影响。
 - `--serve [端口]`：**按需检索**——首屏只搜最佳关键词组，其余组在页面上点一下才检索（页面显示「正在检索…」），省掉 7/8 的请求与时间。启动本地服务并自动开浏览器，Ctrl+C 停止；不加这个选项则所有组一次搜完，页面是纯静态单文件。
+- `--extra-candidates <file>`：**网页搜索兜底候选**——把网页搜索找到的仓库/工具写进 JSON（`name`/`repo`/`url`/`desc`），能定位到 GitHub 仓库的会解析出真实 skill slug 并**进审计与排名**；定位不到的只作线索列出。
+
+**中文需求**：关键词组里带中文时，脚本自动额外启用**中文增强源**——GitHub 仓库搜索（中文 query，命中的仓库再解析 SKILL.md 得到真实 slug，中文命名的 skill 因此能进 TOP10）+ 中文社区线索（CSDN 文章 / B站视频 / 少数派·HelloGitHub·阮一峰 RSS，只作线索不参与评分）。英文需求零额外开销。中文源实测记录、拿不到的源（搜狗微信 / 知乎 / V2EX / Gitee）与兜底办法见 `references/chinese-sources.md`。
 - `--kw-confirm`：**关键词先确认再检索**——只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停下来等用户确认后重跑（见第 2 步）。
 - `--kw-confirm-file <路径>`：待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`）。
 
-其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`。
+其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`；中文需求与网页搜索兜底见 `references/chinese-sources.md`。
 
 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；关键词组越多耗时越长。
 

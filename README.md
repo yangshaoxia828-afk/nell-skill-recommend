@@ -186,6 +186,8 @@ node scripts/skill-scan.mjs --kw-file keywords.待确认.json --kw-doc keywords.
 
 **按需检索**（省时间）：加 `--serve` 后首屏只搜最佳关键词组，其余组在结果页上点一下才检索，页面会提示「正在检索…」。
 
+**中文需求**：关键词组里带中文时自动多跑两条路——GitHub 仓库搜索（中文 query，命中的仓库解析出 SKILL.md 里的真实 skill slug，因此**中文命名的 skill 也能进 TOP10**）与中文社区线索（CSDN 文章 / B站视频 / 少数派·HelloGitHub·阮一峰 RSS，只作线索不参与评分）。英文需求零额外开销。长尾需求用网页搜索兜底：`--extra-candidates 网页搜索候选.json`，能定位到 GitHub 仓库的候选会进审计与排名。实测记录（含搜狗微信 / 知乎 / V2EX / Gitee 拿不到的原因）见 `nell-skill-recommend/references/chinese-sources.md`。
+
 再加 `--out-dir <目录>` 会得到**按关键词分组的结构化输出**：同一个关键词的产物放进同一个文件夹，每个关键词各存一份。
 
 ```
