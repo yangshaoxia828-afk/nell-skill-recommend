@@ -2415,6 +2415,9 @@ const HTML_STYLE = `
   .kwrun{font-family:var(--mono);font-size:12px;padding:7px 14px;border:1px solid var(--accent);background:var(--accent);color:#fff;
     cursor:pointer;border-radius:2px}
   .kwrun:hover{filter:brightness(1.08)}
+  .kwreasons ul{margin:6px 0 14px;padding-left:18px;font-size:12px;color:var(--ink-2)}
+  .kwreasons li{margin:3px 0}
+  .kwreasons li:first-child{color:var(--ink)}
   .spinner{display:inline-block;width:11px;height:11px;border:2px solid var(--line);border-top-color:var(--accent);
     border-radius:50%;animation:kwspin .7s linear infinite;vertical-align:-1px;margin-right:7px}
   @keyframes kwspin{to{transform:rotate(360deg)}}
@@ -2480,6 +2483,25 @@ function htmlSkillCard(r, i) {
 }
 
 /**
+ * 一组关键词的「推荐理由」：人工说明（这组想召回什么）+ 脚本评分理由（逐条）。
+ * 所有候选组都带理由，不只是选中那一组。
+ */
+function groupReasons(g) {
+  const out = [];
+  if (g.note) out.push(`这组想召回什么：${g.note}`);
+  for (const r of (g.reasons || [])) out.push(String(r));
+  return out;
+}
+
+/** 组视图里的「推荐理由」折叠块 */
+function renderReasonsBlock(g) {
+  const list = groupReasons(g);
+  if (!list.length) return '';
+  return `<details class="kwreasons"><summary>推荐理由<span class="s">${list.length} 条</span></summary>`
+    + `<ul>${list.map((r) => `<li>${htmlEsc(r)}</li>`).join('')}</ul></details>`;
+}
+
+/**
  * 单个关键词组的结果视图。
  * 既用于首屏渲染，也用于「点击其它关键词后按需检索」拿到结果时的回填（服务端复用本函数）。
  */
@@ -2489,7 +2511,8 @@ function renderGroupView(g, opts = {}) {
 
   if (g.loaded === false) {
     return `<div class="kwview" data-g="${htmlEsc(g.id)}" data-loaded="0"${g.best ? '' : ' hidden'}>
-        <p class="kwmeta">分析分 ${g.score}　·　${htmlEsc((g.reasons || []).slice(0, 3).join('；'))}</p>
+        <p class="kwmeta">分析分 ${g.score}${g.note ? `　·　${htmlEsc(g.note)}` : ''}</p>
+        ${renderReasonsBlock(g)}
         <div class="kwpending">
           <p class="kwpendmsg">这组还没检索过。点上面的「${htmlEsc(g.label)}」按钮开始检索（约 30–90 秒，含 API 层 + 五家审计 + 口碑）。</p>
           <button type="button" class="kwrun" data-run="${htmlEsc(g.id)}">检索「${htmlEsc(g.label)}」</button>
@@ -2514,7 +2537,8 @@ function renderGroupView(g, opts = {}) {
       </tr>`).join('');
 
   return `<div class="kwview" data-g="${htmlEsc(g.id)}" data-loaded="1"${g.best ? '' : ' hidden'}>
-        <p class="kwmeta">分析分 ${g.score}　·　${htmlEsc((g.reasons || []).slice(0, 3).join('；'))}</p>
+        <p class="kwmeta">分析分 ${g.score}${g.note ? `　·　${htmlEsc(g.note)}` : ''}</p>
+        ${renderReasonsBlock(g)}
         ${scored.length
     ? `<h3>该组 TOP${Math.min(10, scored.length)}（按综合分）</h3>${scored.slice(0, 10).map((i) => htmlSkillCard(i.rep, scored.slice(0, 10).indexOf(i))).join('')}`
     : '<p class="note">该组命中的技能都没有第三方审计记录，按约定不下载源码、不参与评分。</p>'}
@@ -2600,7 +2624,7 @@ function renderHtmlReputation(rows, curated, keyword, kwInfo = null, usage = nul
     </tr>`).join('');
 
   /* 关键词切换器：每个组一个视图，切换即换一组结果 */
-  const kwChips = kwGroups.map((g) => `<button class="kwchip${g.best ? ' active' : ''}${g.loaded === false ? ' lazy' : ''}" data-g="${htmlEsc(g.id)}" data-label="${htmlEsc(g.label)}" data-note="${htmlEsc(`${g.hits} 条命中 · ${g.scored} 条有第三方评分`)}" data-loaded="${g.loaded === false ? '0' : '1'}" type="button">
+  const kwChips = kwGroups.map((g) => `<button class="kwchip${g.best ? ' active' : ''}${g.loaded === false ? ' lazy' : ''}" data-g="${htmlEsc(g.id)}" data-label="${htmlEsc(g.label)}" data-note="${htmlEsc(`${g.hits} 条命中 · ${g.scored} 条有第三方评分`)}" data-loaded="${g.loaded === false ? '0' : '1'}" title="${htmlEsc(groupReasons(g).join('；'))}" type="button">
       <b>${htmlEsc(g.label)}</b>${g.best ? '<em>最优</em>' : ''}${g.loaded === false ? '<em class="pend">未检索</em>' : ''}<span>${g.loaded === false ? '点击后按需检索' : `${g.hits} 条命中 · ${g.scored} 条有第三方评分`}</span></button>`).join('');
 
   const kwViews = kwGroups.map((g) => renderGroupView(g, { searchCmd: `node skill-scan.mjs "${g.label}" --audit --md scan-${g.id}.md --json scan-${g.id}.json --html 推荐-${g.id}.html` })).join('');
@@ -3103,6 +3127,14 @@ function analyseKeywords(kw, pick = '') {
 
 /* ─────────────────── 关键词确认（--kw-confirm） ─────────────────── */
 
+/** 终端里逐组打印推荐理由（人工说明 + 评分理由） */
+function printGroupReasons(analysis) {
+  console.log('\n### 每组推荐理由\n');
+  for (const g of analysis.ranked) {
+    console.log(`- ${g.id} · ${g.label}（${g.finalScore} 分）：${groupReasons(g).join('；')}`);
+  }
+}
+
 /** 打印候选关键词表（给人看的，确认前用） */
 function printKeywordTable(kw, analysis) {
   console.log(`\n## 候选关键词（检索前确认）\n\n需求：${kw.requirement || '（未填写）'}\n\n`);
@@ -3114,6 +3146,7 @@ function printKeywordTable(kw, analysis) {
   }
   console.log(`\n推荐选中：**${analysis.best.id} · ${analysis.best.label}**（${analysis.best.finalScore} 分）`);
   console.log(`理由：${analysis.best.reasons.join('；')}`);
+  printGroupReasons(analysis);
 }
 
 /**
@@ -3279,6 +3312,13 @@ function renderKeywordDoc(kw, analysis, extra = {}) {
   for (const g of analysis.groups) {
     const isBest = g.id === analysis.best.id;
     L.push(`| ${g.id} | ${g.label} | ${g.terms.join(' / ') || '—'} | ${g.coreHitText || '—'} | ${g.tokens.length} | ${g.overlap ? `${Math.round(g.overlap * 100)}%（${g.overlapWith}）` : '—'} | ${g.finalScore} | ${isBest ? '**选中**' : '备选'} |`);
+  }
+
+  /* 每组都带推荐理由（人工说明 + 评分理由），不只是选中那组 */
+  L.push('\n## 各组推荐理由\n');
+  for (const g of analysis.ranked) {
+    L.push(`\n**${g.id} · ${g.label}**（分析分 ${g.finalScore}${g.id === analysis.best.id ? '，已选中' : ''}）\n`);
+    for (const r of groupReasons(g)) L.push(`- ${r}`);
   }
 
   const best = analysis.best;
@@ -3683,7 +3723,7 @@ function renderOnly() {
     });
     kwInfo = {
       requirement: kwinfo.requirement, core: kwinfo.core, docPath: kwinfo.doc,
-      bestId: kwinfo.best, groups, cmd: '',
+      bestId: kwinfo.best, groups, cmd: kwinfo.cmd || '',
     };
   }
 
@@ -3724,7 +3764,7 @@ function renderOnly() {
       keywordDoc = renderKeywordDoc(
         { requirement: kwinfo.requirement || '', core: kwinfo.core || [] },
         { groups: kwinfo.groups, best: bestG, ranked },
-        { cmd: '', hits: (kwinfo.views || []).map((v) => ({ id: v.id, label: v.label, hits: v.hits || 0, scored: v.scored || 0 })), freshness: data.freshness || [] },
+        { cmd: kwinfo.cmd || '', hits: (kwinfo.views || []).map((v) => ({ id: v.id, label: v.label, hits: v.hits || 0, scored: v.scored || 0 })), freshness: data.freshness || [] },
       );
     }
     const written = writeStructuredOutput({
@@ -3801,6 +3841,7 @@ async function mainKw() {
       console.log(`| ${g.id} | ${g.label} | ${g.finalScore} | ${g.id === best.id ? '**选中**' : '备选'} |`);
     }
     console.log(`\n选中：${best.label}（${best.finalScore} 分）\n理由：${best.reasons.join('；')}`);
+    printGroupReasons(analysis);
     return;
   }
 
@@ -3991,7 +4032,7 @@ async function mainKw() {
     writeFileSync(JSON_OUT, JSON.stringify({
       keywords: {
         requirement: kw.requirement, core: kw.core, doc: docPath,
-        best: best.id, bestLabel: best.label,
+        best: best.id, bestLabel: best.label, cmd: docCmd,
         groups: analysis.groups.map((g) => ({
           id: g.id, label: g.label, terms: g.terms, note: g.note,
           staticScore: g.staticScore, finalScore: g.finalScore, overlap: g.overlap,
