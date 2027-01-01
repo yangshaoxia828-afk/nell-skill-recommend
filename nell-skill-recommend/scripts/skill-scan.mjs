@@ -44,7 +44,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve', '--kw-confirm-file']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -63,6 +63,7 @@ let DICT_FILE = null;
 let OUT_DIR = null;
 let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避免整份 md 灌进模型上下文）
 let KW_PICK = '';              // --kw-pick <组id或关键词>：手动指定选中组，覆盖评分自动选优
+let KW_CONFIRM_FILE = null;    // --kw-confirm-file <path>：待确认关键词文件落盘位置
 let SERVE_PORT = 0;            // --serve [端口]：启动本地服务，其它关键词点击后按需检索
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -85,6 +86,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--out-dir') OUT_DIR = v;
     else if (a === '--stdout') STDOUT_MODE = (v === 'full' || v === 'quiet') ? v : 'summary';
     else if (a === '--kw-pick') KW_PICK = v || '';
+    else if (a === '--kw-confirm-file') KW_CONFIRM_FILE = v || null;
     else if (a === '--serve') SERVE_PORT = Number(v) > 0 ? Number(v) : 8977;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -3099,6 +3101,168 @@ function analyseKeywords(kw, pick = '') {
   return { groups, ranked, best };
 }
 
+/* ─────────────────── 关键词确认（--kw-confirm） ─────────────────── */
+
+/** 打印候选关键词表（给人看的，确认前用） */
+function printKeywordTable(kw, analysis) {
+  console.log(`\n## 候选关键词（检索前确认）\n\n需求：${kw.requirement || '（未填写）'}\n\n`);
+  console.log('| 组 | 关键词 | 补充词 | 命中核心词 | 分析分 | 结论 |');
+  console.log('|----|--------|--------|------------|--------|------|');
+  for (const g of analysis.ranked) {
+    const isBest = g.id === analysis.best.id;
+    console.log(`| ${g.id} | ${g.label} | ${g.terms.join(' / ') || '—'} | ${g.coreHitText || '—'} | ${g.finalScore} | ${isBest ? '**选中**' : '备选'} |`);
+  }
+  console.log(`\n推荐选中：**${analysis.best.id} · ${analysis.best.label}**（${analysis.best.finalScore} 分）`);
+  console.log(`理由：${analysis.best.reasons.join('；')}`);
+}
+
+/**
+ * 写「待确认关键词文件」：结构与输入的 keywords.json 兼容，
+ * 用户改完（改 label / terms / 增删组）可以直接 --kw-file 回灌检索。
+ */
+function writePendingKwFile(kw, analysis, file, rerunCmd) {
+  const origById = new Map(kw.groups.map((g) => [g.id, g]));
+  const out = {
+    requirement: kw.requirement || '',
+    core: kw.core || [],
+    groups: analysis.groups.map((g) => {
+      const { prior, ...base } = { ...(origById.get(g.id) || {}) };
+      return {
+        ...base,
+        id: g.id,
+        label: g.label,
+        terms: g.terms,
+        ...(g.note ? { note: g.note } : {}),
+        /* 先验分写成 score：loadKwFile 读 score → prior，改完回灌不会丢先验 */
+        score: typeof prior === 'number' ? prior : null,
+        分析分: g.finalScore,
+        结论: g.id === analysis.best.id ? '推荐选中' : '备选',
+        分析理由: g.reasons,
+      };
+    }),
+    _确认说明: {
+      推荐选中: `${analysis.best.id} · ${analysis.best.label}`,
+      怎么改: '直接改 groups 里的 label / terms，或增删整组；改完用下面这条命令重跑。',
+      确认后重跑: rerunCmd,
+      只换一组: '也可以不改文件，直接加 --kw-pick "<关键词>" 覆盖评分自动选优。',
+    },
+  };
+  try { mkdirSync(dirname(file), { recursive: true }); } catch (e) { /* 目录已存在 */ }
+  writeFileSync(file, JSON.stringify(out, null, 2));
+  return file;
+}
+
+/** 取下一个可用的组 id */
+function nextGroupId(groups) {
+  let n = 1;
+  const used = new Set(groups.map((g) => g.id));
+  while (used.has(`g${n}`)) n++;
+  return `g${n}`;
+}
+
+/** 解析「g1,g3」或「1,3」这种选择（数字按 ranked 顺序，1 起） */
+function parsePickList(ans, groups) {
+  const tokens = String(ans).split(/[,，、\s]+/).filter(Boolean);
+  const picked = [];
+  for (const t of tokens) {
+    const byId = groups.find((g) => g.id.toLowerCase() === t.toLowerCase());
+    if (byId) { picked.push(byId); continue; }
+    if (/^\d+$/.test(t)) {
+      const idx = Number(t) - 1;
+      if (idx >= 0 && idx < groups.length) picked.push(groups[idx]);
+      continue;
+    }
+    const byLabel = groups.find((g) => g.label.toLowerCase() === t.toLowerCase());
+    if (byLabel) picked.push(byLabel);
+  }
+  return picked.filter((g, i) => picked.findIndex((x) => x.id === g.id) === i);
+}
+
+/** 读一行（交互确认用）。stdin 意外关闭（Ctrl+D）时返回 __EOF__，由调用方按「放弃」处理 */
+async function askLine(question) {
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return String(await rl.question(question)).trim();
+  } catch (e) {
+    return '__EOF__';
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * 关键词确认：分析完先给用户看，确认（或调整）之后才开始检索。
+ * - 交互终端：现场问，回车=用推荐，g1,g3=只搜这几组，!新词=加一组，q=放弃
+ * - 非交互（agent / 后台 / 管道）：打印候选表 + 落待确认文件后停下，不检索
+ * 返回 null / {action:'quit'} 表示不检索。
+ */
+async function confirmKeywords(kw, analysis, opts) {
+  const { pendingPath, rerunCmd } = opts;
+  printKeywordTable(kw, analysis);
+  writePendingKwFile(kw, analysis, pendingPath, rerunCmd);
+  console.log(`\n待确认文件（可改 label / terms / 增删组）：${pendingPath}`);
+
+  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+    console.log('\n**当前不是交互终端**：关键词还没确认，已停下，没有开始检索。');
+    console.log(`\n确认或改完上面那个文件后，用这条命令重跑：\n\n\`\`\`bash\n${rerunCmd}\n\`\`\``);
+    return null;
+  }
+
+  let cur = analysis;
+  const baseList = analysis.groups.slice();   // 文件里带来的组（已按上限截断）
+  const addedList = [];                      // 用户在确认时手动加的组
+  for (let round = 0; round < 6; round++) {
+    const ans = await askLine(
+      `\n确认关键词？回车=用推荐「${cur.best.label}」直接检索 ｜ g1,g3=只搜这几组 ｜ !新关键词=加一组 ｜ 直接写关键词=加一组 ｜ q=放弃\n> `
+    );
+    if (!ans) return { action: 'continue', analysis: cur, pick: '' };
+    if (ans === '__EOF__' || /^q$/i.test(ans)) return { action: 'quit' };
+
+    /* 新增关键词组（!xxx 或直接写关键词） */
+    if (ans.startsWith('!') || !/^[gG\d]/.test(ans)) {
+      const label = ans.replace(/^!/, '').trim();
+      if (!label) continue;
+      if (addedList.length >= 3) {
+        console.log('手动新增最多 3 组（防止手滑），先用已有的组吧。');
+        continue;
+      }
+      const g = { id: nextGroupId([...baseList, ...addedList]), label, terms: kwTokens(label), note: '用户手动新增' };
+      addedList.push(g);
+      kw.groups.push(g);
+      const regrouped = analyseKeywords({ ...kw, groups: [...baseList, ...addedList] }, KW_PICK);
+      for (const x of regrouped.groups) {
+        x.coreHitText = x.tokens.filter((t) => kw.core.some((c) => c === t || (c.includes(t) && t.length >= 3))).join('、');
+      }
+      cur = regrouped;
+      writePendingKwFile(kw, cur, pendingPath, rerunCmd);
+      printKeywordTable(kw, cur);
+      continue;
+    }
+
+    /* 只检索选中的几组：第一个作为主关键词 */
+    const picked = parsePickList(ans, cur.ranked);
+    if (!picked.length) {
+      console.log('没匹配到关键词组，请重新输入（可以填 g1 或序号 1）。');
+      continue;
+    }
+    const sub = {
+      groups: picked,
+      ranked: [...picked].sort((a, b) => (b.finalScore - a.finalScore) || (a.order - b.order)),
+      best: picked[0],
+    };
+    sub.best.reasons.push('手动指定（--kw-confirm 交互确认），覆盖评分自动选优');
+    sub.ranked = [sub.best, ...sub.ranked.filter((g) => g !== sub.best)];
+    printKeywordTable(kw, sub);
+    const ok = await askLine(`\n按上面这 ${sub.groups.length} 组开始检索？回车=开始 ｜ q=放弃\n> `);
+    if (/^q$/i.test(ok)) return { action: 'quit' };
+    writePendingKwFile(kw, sub, pendingPath, rerunCmd);
+    return { action: 'continue', analysis: sub, pick: sub.best.label };
+  }
+  console.log('\n（确认轮次用尽，按推荐继续检索）');
+  return { action: 'continue', analysis: cur, pick: '' };
+}
+
 /** 关键词清单文档（人类可读） */
 function renderKeywordDoc(kw, analysis, extra = {}) {
   const L = [];
@@ -3593,8 +3757,8 @@ async function mainKw() {
   if (kw.groups.length > KW_MAX_GROUPS) {
     console.error(`⚠️ 关键词 ${kw.groups.length} 组，超过 ${KW_MAX_GROUPS} 组，只取前 ${KW_MAX_GROUPS} 组`);
   }
-  const analysis = analyseKeywords({ ...kw, groups: capped }, KW_PICK);
-  const best = analysis.best;
+  let analysis = analyseKeywords({ ...kw, groups: capped }, KW_PICK);
+  let best = analysis.best;
   for (const g of analysis.ranked) {
     g.coreHitText = g.tokens.filter((t) => kw.core.some((c) => c === t || (c.includes(t) && t.length >= 3))).join('、');
   }
@@ -3604,11 +3768,31 @@ async function mainKw() {
   // 1) 先把关键词清单落文档（清单 + 分析结论）
   const docPath = KW_DOC || KW_FILE.replace(/\.json$/i, '') + '.md';
   try { mkdirSync(dirname(docPath), { recursive: true }); } catch (e) { /* 目录已存在 */ }
-  const cmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
+  let cmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
     + `${KW_PICK ? ` --kw-pick "${KW_PICK}"` : ''}`
     + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`;
   writeFileSync(docPath, renderKeywordDoc(kw, analysis, { cmd }));
   console.error(`  关键词清单已写入 ${docPath}`);
+
+  // 1b) --kw-confirm：关键词先给用户确认（可调整），确认之后才开始检索
+  if (FLAGS.has('--kw-confirm')) {
+    const pendingPath = KW_CONFIRM_FILE || (KW_FILE.replace(/\.json$/i, '') + '.待确认.json');
+    const rerunCmd = `node skill-scan.mjs --kw-file ${pendingPath}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
+      + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}${OUT_DIR ? ` --out-dir ${OUT_DIR}` : ''}`;
+    const conf = await confirmKeywords(kw, analysis, { pendingPath, rerunCmd });
+    if (!conf || conf.action === 'quit') {
+      console.error('\n✋ 关键词未确认，已停止（没有检索任何数据源）');
+      return;
+    }
+    analysis = conf.analysis;
+    best = analysis.best;
+    if (conf.pick) {
+      KW_PICK = conf.pick;
+      if (!cmd.includes('--kw-pick')) cmd += ` --kw-pick "${conf.pick}"`;
+    }
+    writeFileSync(docPath, renderKeywordDoc(kw, analysis, { cmd }));
+    console.error(`  ✅ 关键词已确认：${analysis.groups.length} 组，主关键词「${best.label}」`);
+  }
 
   if (FLAGS.has('--kw-plan')) {
     console.log(`\n## 关键词分析（--kw-plan：只分析不搜索）\n\n需求：${kw.requirement || '（未填写）'}\n\n`);
@@ -3763,6 +3947,7 @@ async function mainKw() {
   const conclusion = readConclusion(CONCLUSION_FILE);
   if (conclusion) console.error(`\n📝 已读入结论：${conclusion.file}`);
   const docCmd = `node skill-scan.mjs --kw-file ${KW_FILE}${KW_DOC ? ` --kw-doc ${KW_DOC}` : ''}`
+    + `${KW_PICK ? ` --kw-pick "${KW_PICK}"` : ''}`
     + `${AUDIT ? ' --audit' : ''}${MD_OUT ? ` --md ${MD_OUT}` : ''}${JSON_OUT ? ` --json ${JSON_OUT}` : ''}${HTML_OUT ? ` --html ${HTML_OUT}` : ''}`
     + `${OUT_DIR ? ` --out-dir ${OUT_DIR}` : ''}${CONCLUSION_FILE ? ` --conclusion ${CONCLUSION_FILE}` : ''}`;
   const keywordDoc = renderKeywordDoc(kw, analysis, {

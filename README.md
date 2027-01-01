@@ -172,6 +172,18 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 
 产出：`keywords.md`（关键词清单 + 分析理由 + 各组命中数）、`scan.md`、`scan.json`、`推荐页.html`（**带关键词切换器**，可切换到其它组的结果，并有「用这组关键词完整重搜」的命令与「重新生成关键词」说明）。加了 `--open` 会在写完后自动用系统默认浏览器打开结果页。
 
+**先确认关键词，再检索**（推荐用法）：加 `--kw-confirm` 后脚本只做分析、不检索，输出候选表和一份可编辑的待确认 JSON `keywords.待确认.json`；确认（或改完那个文件）之后，再用 `--kw-file keywords.待确认.json` 重跑才开始搜。终端里跑会现场交互确认（回车=用推荐组，`g1,g3`=只搜这几组，`!新关键词`=加一组）。
+
+```bash
+# 阶段一：只分析，拿候选表
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --kw-confirm
+# 阶段二：确认之后才检索
+node scripts/skill-scan.mjs --kw-file keywords.待确认.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html --open
+```
+
+**按需检索**（省时间）：加 `--serve` 后首屏只搜最佳关键词组，其余组在结果页上点一下才检索，页面会提示「正在检索…」。
+
 再加 `--out-dir <目录>` 会得到**按关键词分组的结构化输出**：同一个关键词的产物放进同一个文件夹，每个关键词各存一份。
 
 ```

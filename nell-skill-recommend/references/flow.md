@@ -53,6 +53,20 @@
 
 分析与复现命令细节见 `script-usage.md`。
 
+## 第 2.4 步：关键词确认（检索之前）
+
+检索前先把候选表给用户看，确认或调整之后才开始搜：
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --kw-confirm
+```
+
+- 只分析、不检索；打印候选表（组 / 关键词 / 分析分 / 结论）+ 评分理由，并落一份待确认 JSON `keywords.待确认.json`；
+- 用户在终端跑 → 现场交互确认（回车=用推荐，`g1,g3`=只搜几组，`!新词`=加一组，`q`=放弃）；
+- agent / 后台跑 → 脚本停在确认这一步，把候选表贴给用户确认，再用待确认 JSON 重跑（`--kw-file keywords.待确认.json …`）；换主关键词再加 `--kw-pick`。
+
+细节见 `script-usage.md` 的「关键词确认（`--kw-confirm`）」。
+
 ## 第 2.5 步：数据源新鲜度检查（脚本自动做）
 
 检索前脚本先检查各数据源的数据年龄，超过 `--fresh-days`（默认 7 天）的本地快照自动重新拉取；拉取失败则沿用旧快照并在页面标注。状态出现在日志、清单文档、结果页与 JSON 的 `freshness` 字段。

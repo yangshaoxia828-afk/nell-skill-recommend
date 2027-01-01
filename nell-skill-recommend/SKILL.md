@@ -54,6 +54,24 @@ description: |
 
 **评分只是参考**：它衡量的是关键词与需求原文字面重合度，不是「哪组结果更对」。需求原文里如果先写了某个英文词，包含它的组会额外加分。判断不准时用 `--kw-pick "<组id或关键词>"` 手动指定选中组（它决定浏览器层跑哪组）；依据是清单文档「各组实际命中」表里的命中数与「有第三方评分」条数。
 
+**关键词先确认，再检索**（默认流程）：检索前先把候选表给用户看，确认或调整之后才开始搜。
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --kw-confirm
+```
+
+这一步**只分析、不检索**：打印候选表（组 / 关键词 / 分析分 / 结论），并写一份待确认 JSON `keywords.待确认.json`（结构与输入文件兼容，可直接改 `label`/`terms`、增删组）。
+
+- **用户自己在终端跑** → 现场交互确认：回车 = 用推荐组直接搜；`g1,g3` = 只搜这几组（第一个当主关键词）；`!新关键词` = 加一组；`q` = 放弃不搜。
+- **你在 agent / 后台环境跑**（没有交互终端）→ 脚本停在确认这一步、不检索。把候选表贴给用户，问他用哪组、要不要加词或改词；用户确认后重跑：
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.待确认.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html --out-dir 结果目录 --open
+```
+
+用户确认「换另一组当主关键词」→ 再加 `--kw-pick "<关键词>"`；用户改了待确认 JSON → 直接用改后的文件重跑（先验分不丢）。
+
 ## 第 3 步：跑脚本
 
 ```bash
@@ -68,6 +86,8 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--out-dir <目录>`：**结构化输出**——同一个关键词的产物放一个文件夹，每个关键词各存一份（`索引.md` / `关键词清单.md` / `推荐页.html` 总览 + 每个关键词一个子文件夹，含它自己的 `关键词.md`·`推荐页.html`·`扫描结果.md`·`结果.json`）。配 `--render` 可以不重新检索就重组目录。
 - `--stdout <full|summary|quiet>`：**控制标准输出，默认 `summary`**——只打印需求、关键词候选、TOP10 表与明细、产出文件路径、本次消耗；`full` 打印整份 Markdown（会灌满上下文，按需再用）；`quiet` 完全不打印。完整 Markdown 始终写进 `--md`，不受这个选项影响。
 - `--serve [端口]`：**按需检索**——首屏只搜最佳关键词组，其余组在页面上点一下才检索（页面显示「正在检索…」），省掉 7/8 的请求与时间。启动本地服务并自动开浏览器，Ctrl+C 停止；不加这个选项则所有组一次搜完，页面是纯静态单文件。
+- `--kw-confirm`：**关键词先确认再检索**——只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停下来等用户确认后重跑（见第 2 步）。
+- `--kw-confirm-file <路径>`：待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`）。
 
 其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`。
 

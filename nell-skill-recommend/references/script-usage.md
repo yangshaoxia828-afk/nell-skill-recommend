@@ -42,6 +42,8 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 | `--kw-candidates <n>` | 送去审计的候选上限（默认 30，按安装量截取，控制 GitHub 限流风险） |
 | `--kw-plan` | 只做关键词分析并落清单文档，不搜索（试词、调口径用） |
 | `--kw-pick <组id或关键词>` | **手动指定选中组**，覆盖评分自动选优（按 id 或 label 匹配，忽略大小写）——评分只是参考，模型或用户判断某组更贴需求时用它 |
+| `--kw-confirm` | **关键词先确认再检索**：只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停在确认这一步 |
+| `--kw-confirm-file <path>` | 待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`） |
 | `--serve [端口]` | **按需检索模式**：只检索最佳关键词组，其余组在页面上点一下才检索（默认端口 8977）。会启动本地服务并自动打开浏览器，Ctrl+C 停止 |
 | `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
 | `--usage <file>` | 传入 token 用量 JSON，页面的「本次运行消耗」会显示（脚本自己测不到 LLM token） |
@@ -120,6 +122,39 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-pick "social media nich
 - 其余组仍会跑 API 层检索，备选切换不受影响。
 
 > 判断依据不够时，先看各组实际命中数与「有第三方评分」的条数（清单文档「各组实际命中」表），再决定用 `--kw-pick` 指定哪组。
+
+### 关键词确认（`--kw-confirm`）
+
+检索前先把候选关键词给用户看，确认或调整之后才开始搜：
+
+```bash
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --kw-confirm
+```
+
+这一步**只分析、不检索**。产出两样东西：
+
+1. **候选表**（终端打印）：组 / 关键词 / 补充词 / 命中核心词 / 分析分 / 结论（选中还是备选）+ 选中组的完整评分理由；
+2. **待确认 JSON**（默认 `keywords.待确认.json`）：结构与输入的 `keywords.json` 兼容，每组附 `分析分` / `结论` / `分析理由`；用户可以直接改 `label`、`terms`、增删组，改完用 `--kw-file` 指回这个文件重跑（先验分 `score` 会保留）。
+
+| 环境 | 行为 |
+|---|---|
+| 交互终端（用户在终端里跑） | 现场问：回车 = 用推荐组直接检索；`g1,g3` = 只搜这几组（第一个当主关键词）；`!新关键词` 或直接写关键词 = 加一组（最多加 3 组）；`q` = 放弃不检索 |
+| 无交互终端（agent / 后台 / 管道） | 打印候选表与待确认 JSON 路径后**停下，不检索**；把候选表给用户确认，确认后用待确认 JSON 重跑 |
+
+**两阶段重跑**（agent 环境的标准用法）：
+
+```bash
+# 阶段一：只分析，拿到候选表
+node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md --kw-confirm
+
+# 阶段二：用户确认（或改完待确认 JSON）之后才检索
+node scripts/skill-scan.mjs --kw-file keywords.待确认.json --kw-doc keywords.md \
+  --audit --md scan.md --json scan.json --html 推荐页.html --out-dir 结果目录 --open
+```
+
+用户在阶段一之后说「用 social media niche 那组」→ 阶段二加 `--kw-pick "social media niche"`；用户说「加一组 xxx」→ 阶段一在终端里用 `!xxx`，或在待确认 JSON 里直接加一组。
+
+> `--kw-plan` 是更轻的版本（只分析、只打印表、不落待确认 JSON）；`--kw-confirm` 是带确认环节的版本。
 
 ### 按需检索模式（`--serve`）
 
