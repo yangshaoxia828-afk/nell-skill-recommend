@@ -148,6 +148,23 @@ async function getText(url, { timeout = 30000 } = {}) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 打开一个 URL（按需检索模式用；macOS open / Windows start / Linux xdg-open） */
+function openUrlInBrowser(url) {
+  try {
+    const plat = process.platform;
+    let cmd; let args;
+    if (plat === 'darwin') { cmd = 'open'; args = [url]; }
+    else if (plat === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', url]; }
+    else { cmd = 'xdg-open'; args = [url]; }
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => { /* 没装默认浏览器就算了 */ });
+    child.unref();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 /** 跑完后用系统默认浏览器打开结果页（macOS open / Windows start / Linux xdg-open） */
 function openInBrowser(file) {
   try {
@@ -4129,7 +4146,7 @@ async function startServeServer(ctx) {
   };
   addRows(initialRows);
 
-  const server = createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const send = (code, type, body) => {
       res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
@@ -4209,16 +4226,39 @@ async function startServeServer(ctx) {
       console.error(`按需检索失败：${e && e.message ? e.message : e}`);
       return send(500, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e) }));
     }
-  });
+  };
 
-  await new Promise((resolve2) => server.listen(port, '127.0.0.1', resolve2));
-  console.error(`\n🌐 本地服务已启动：http://127.0.0.1:${port}/`);
+  /* 端口被占用就往后找（最多试 10 个）；全被占用才报错 */
+  let realPort = port;
+  let server = null;
+  for (let i = 0; i < 10; i++) {
+    const candidate = port + i;
+    try {
+      server = await new Promise((resolve2, reject2) => {
+        const s = createServer(handler);
+        s.once('error', reject2);
+        s.listen(candidate, '127.0.0.1', () => resolve2(s));
+      });
+      realPort = candidate;
+      if (i > 0) console.error(`\n⚠️ 端口 ${port} 被占用，改用 ${candidate}`);
+      break;
+    } catch (e) {
+      if (e && (e.code === 'EADDRINUSE' || e.code === 'EACCES')) {
+        if (i === 9) {
+          console.error(`\n❌ 端口 ${port}–${port + 9} 都被占用，起不了本地服务。`);
+          console.error('   换个端口重跑：--serve 9100（或关掉占用端口的程序）。');
+          return;
+        }
+        continue;
+      }
+      throw e;
+    }
+  }
+
+  const baseUrl = `http://127.0.0.1:${realPort}/`;
+  console.error(`\n🌐 本地服务已启动：${baseUrl}`);
   console.error('   页面上其它关键词点一下才会检索（会提示「搜索中…」）；按 Ctrl+C 停止服务。');
-  try {
-    const p = spawn('open', [`http://127.0.0.1:${port}/`], { detached: true, stdio: 'ignore' });
-    p.on('error', () => { /* 没装默认浏览器就算了 */ });
-    p.unref();
-  } catch { /* 忽略 */ }
+  openUrlInBrowser(baseUrl);
 }
 
 function renderMarkdown(all, browserResults) {
