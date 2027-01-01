@@ -178,6 +178,9 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 ## 边界与注意
 
 - **不要安装软件**：LobeHub CLI、SkillHub CN CLI 都要注册或 `curl|bash`，一律跳过。
+- **搜不到 ≠ 不存在**：只能覆盖已接入的源，且每个源都有取数上限（skills.sh 取前 28–40 条、GitHub 搜索每页 10 条）。找不到时先换词 / 放宽约束，再建议用户**直接问大模型**（DeepSeek / ChatGPT 等）要候选，写进 `--extra-candidates` 回灌审计。
+- **中文生态不友好**：中文命名的 skill 少；中文增强源只覆盖 GitHub 中文仓库搜索（需 `GITHUB_TOKEN`）+ CSDN / B站 / RSS 线索；搜狗微信 / 知乎 / V2EX / Gitee 拿不到。
+- **定位是扫描器**：动手做 skill 之前先扫一遍——有没有人做过、做到什么程度、值不值得做。不是造 skill（用 `skill-creator`）、不是装 skill 的工具；不要向用户承诺「全量」。
 - **功能描述非中文时**脚本会自动翻译（本地词典 → MyMemory → Google gtx，译好缓存进词典）。**MyMemory 每日免费额度有限，用尽时页面会如实标注**；这时由模型把译文写进词典再重渲染（`--dict-file` + `--render`），不要把英文描述留给用户——描述是推荐页上最该有中文的部分。
 - **GitHub API 未认证 60 次/小时**：仓库信息、目录树、SKILL.md 描述都有 12–24 小时缓存；限流时用 `--no-browser` 或等重置，不要绕过限流。
 - **不下载源码做自评**：没有第三方安全分的技能标「需自检」即可，除非用户明确要求按 `references/security-audit.md` 手工审查。
