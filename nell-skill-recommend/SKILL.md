@@ -17,9 +17,31 @@ description: |
 
 依赖：Node 18+（自带 fetch）、全局 playwright（脚本用 `createRequire` 引用，路径可用 `SKILL_SCAN_NODE_MODULES` 覆盖）。**不要为了跑这个流程安装任何软件**——缺依赖就报告缺什么，让用户决定。Windows 用户看 `references/windows.md`。
 
-## 第 1 步：需求分析与补问
+## 第 1 步：需求体检 → 补问 → 迭代到 ≥80 分
 
-先拆需求，落到「需求卡」：**领域/平台、用户角色、任务阶段、硬约束、输出偏好、时间范围**（拆解维度与模板见 `references/flow.md`）。
+**先体检需求，再生成关键词。** 分数由脚本算（7 个维度，0–100），不靠拍脑袋：
+
+```bash
+node scripts/skill-scan.mjs --need-check "<需求原话>"
+```
+
+- **< 80 分**：按输出里的「还差什么」（按权重排序）给用户 **2–3 条具体修改建议**（每条一句话、能直接抄），别一次问 7 个；用户答完再体检，直到 **≥ 80 分**；
+- **≥ 80 分**：才进入第 2 步生成关键词；
+- 用户说「就按现在这样搜」→ 也可以搜，但要在结果开头写明假设。
+
+| 维度 | 权重 | 判定 |
+|---|---|---|
+| 平台 / 生态 | 20 | 点名平台（小红书/公众号/抖音/B站/YouTube/TikTok）；「全平台」只给 15 |
+| 任务阶段 | 20 | 选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现 |
+| 角色 / 场景 | 10 | 个人博主 / 代运营团队 / 品牌方 |
+| 要的产出物 | 15 | 调研分析类（赛道调研/需求验证/竞品对比）还是生成类（写文案/出脚本） |
+| 排除项 | 15 | 「不要什么」——内容生成 / 排版发布 / 采集 RPA |
+| 语言偏好 | 10 | 中文优先 / 英文优先 / 中英文都收 |
+| 可验证目标 | 10 | 「最后能选出 3 个候选赛道」这类明确结果 |
+
+输出里还会提醒：**需求原文里的英文词会让含该词的组白拿 +16 分**（需求原文命中），所以需求原文建议用中文写，英文词留给关键词组。
+
+完整的评分词表、合格/不合格示例、迭代话术见 `references/requirement-check.md`。需求卡维度与模板见 `references/flow.md`。
 
 补问规则（只问会改变关键词或筛选标准的问题）：
 
@@ -94,7 +116,7 @@ node scripts/skill-scan.mjs --kw-file keywords.json --kw-doc keywords.md \
 - `--kw-confirm`：**关键词先确认再检索**——只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停下来等用户确认后重跑（见第 2 步）。
 - `--kw-confirm-file <路径>`：待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`）。
 
-其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`；中文需求与网页搜索兜底见 `references/chinese-sources.md`。
+其余选项（`--usage` `--render` `--conclusion` `--dict-file` `--fresh-check` `--sources*` `--kw-plan` `--kw-pick` `--curate` `--no-browser` 等）见 `references/script-usage.md`；中文需求与网页搜索兜底见 `references/chinese-sources.md`；需求体检见 `references/requirement-check.md`。
 
 全流程约 3 分钟（浏览器层占大头），超过 60 秒会转后台，等完成通知即可；关键词组越多耗时越长。
 
@@ -138,6 +160,7 @@ node scripts/skill-scan.mjs --render scan.json --html 推荐页.html --usage usa
 | 文件 | 什么时候读 |
 |---|---|
 | `references/flow.md` | 完整四步流程、需求卡模板、关键词类型表、产出物清单、一页速查 |
+| `references/requirement-check.md` | 需求体检：评分表词表、合格/不合格示例、迭代话术（`--need-check`） |
 | `references/script-usage.md` | 全部选项、脚本流水线、标准输出模式、缓存与限流排查 |
 | `references/scoring.md` | 汇报分数、解释为什么某条被剔除或降级 |
 | `references/data-source-discovery.md` | 跑数据源发现（流程 + 三份配套文件的区别 + 失效源处理）；提示词在 `discovery-prompts.md` |

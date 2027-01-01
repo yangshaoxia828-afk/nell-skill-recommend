@@ -44,7 +44,7 @@ const KW_DEFAULT_CANDIDATES = 30;
 const argv = process.argv.slice(2);
 const FLAGS = new Set();
 const POS = [];
-const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve', '--kw-confirm-file', '--extra-candidates']);
+const VALFLAGS = new Set(['--json', '--md', '--html', '--kw-file', '--kw-doc', '--kw-limit', '--kw-candidates', '--usage', '--render', '--fresh-days', '--sources', '--sources-doc', '--out-dir', '--sources-drop', '--conclusion', '--dict-file', '--stdout', '--kw-pick', '--serve', '--kw-confirm-file', '--extra-candidates', '--need-check']);
 let JSON_OUT = null;
 let MD_OUT = null;
 let HTML_OUT = null;
@@ -65,6 +65,7 @@ let STDOUT_MODE = 'summary';   // full | summary | quiet（默认 summary，避�
 let KW_PICK = '';              // --kw-pick <组id或关键词>：手动指定选中组，覆盖评分自动选优
 let KW_CONFIRM_FILE = null;    // --kw-confirm-file <path>：待确认关键词文件落盘位置
 let EXTRA_CANDIDATES = null;  // --extra-candidates <file>：网页搜索兜底候选（直接进审计与排名）
+let NEED_CHECK = null;        // --need-check <需求原话或关键词文件>：只做需求体检打分，不生成关键词、不检索
 let SERVE_PORT = 0;            // --serve [端口]：启动本地服务，其它关键词点击后按需检索
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -89,6 +90,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (a === '--kw-pick') KW_PICK = v || '';
     else if (a === '--kw-confirm-file') KW_CONFIRM_FILE = v || null;
     else if (a === '--extra-candidates') EXTRA_CANDIDATES = v || null;
+    else if (a === '--need-check') NEED_CHECK = v || '';
     else if (a === '--serve') SERVE_PORT = Number(v) > 0 ? Number(v) : 8977;
     else if (a === '--kw-limit') KW_LIMIT = Math.max(1, Number(v) || KW_DEFAULT_LIMIT);
     else if (a === '--kw-candidates') KW_CANDIDATES = Math.max(1, Number(v) || KW_DEFAULT_CANDIDATES);
@@ -3238,6 +3240,95 @@ function printGroupReasons(analysis) {
   }
 }
 
+/* ─────────────────── 需求体检（--need-check） ─────────────────── */
+
+/**
+ * 需求体检评分表：把「一句模糊需求」量化成 0–100 分，指出缺哪几项。
+ * 建议 ≥80 分（差不多填满 5 项）再进入关键词生成 —— 需求越具体，关键词组越不容易跑偏。
+ */
+const NEED_RUBRIC = [
+  {
+    key: 'platform', name: '平台 / 生态', weight: 20,
+    re: /小红书|公众号|抖音|视频号|B站|哔哩哔哩|知乎|微博|快手|youtube|tiktok|instagram|twitter|facebook|全平台/i,
+    advice: '补上平台（小红书 / 公众号 / 抖音 / B站 / YouTube / TikTok）或者明确写「全平台」',
+  },
+  {
+    key: 'stage', name: '任务阶段', weight: 20,
+    re: /选赛道|赛道|细分领域|垂直领域|起号|人设|账号定位|定位|内容选题|选题|竞品|对标|调研|验证|冷启动|涨粉|变现|矩阵|运营/,
+    advice: '写清任务阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现',
+  },
+  {
+    key: 'role', name: '角色 / 场景', weight: 10,
+    re: /个人博主|个人|博主|创作者|自媒体人|团队|代运营|MCN|品牌|公司|商家|学生|新手|副业|独立/,
+    advice: '补一句你的角色（个人博主 / 代运营团队 / 品牌方），角色不同关键词会不一样',
+  },
+  {
+    key: 'deliverable', name: '要的产出物', weight: 15,
+    re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库/,
+    advice: '说明要什么产出物：调研分析类（赛道调研/需求验证/竞品对比）还是生成类（写文案/出脚本）',
+  },
+  {
+    key: 'exclude', name: '排除项（不要什么）', weight: 15,
+    re: /不要|排除|除了|不需要|别给|避免|不含|去掉|不用/,
+    advice: '补一句「不要什么」（例：不要内容生成 / 排版 / 发布 / 采集 RPA），能直接砍掉下游噪声',
+  },
+  {
+    key: 'language', name: '语言偏好', weight: 10,
+    re: /中文|英文|中英文|双语|中文生态|英文生态|国产生态|海外/,
+    advice: '说明语言生态：中文优先 / 英文优先 / 中英文都收（中文生态会自动启用 GitHub 中文仓库搜索）',
+  },
+  {
+    key: 'goal', name: '可验证目标', weight: 10,
+    re: /\d+\s*(个|组|条|周|天|月)|top\s*\d+|前\s*\d+|选出|筛出|目标是|最终要|输出/,
+    advice: '给个明确结果，例：「最后能选出 3 个候选赛道」',
+  },
+];
+
+/** 体检一条需求原话，返回分数、各项得分与缺口建议 */
+function checkRequirement(text) {
+  const raw = String(text || '').trim();
+  const dims = NEED_RUBRIC.map((d) => {
+    const hit = d.re.test(raw);
+    let got = hit ? d.weight : 0;
+    let note = hit ? '已命中' : `缺：${d.advice}`;
+    if (d.key === 'platform' && /全平台/.test(raw) && hit) {
+      got = Math.round(d.weight * 0.75);
+      note = '写了「全平台」，够用但不具体（想要平台特化关键词，就点名平台）';
+    }
+    return { key: d.key, name: d.name, weight: d.weight, got, hit, note, advice: d.advice };
+  });
+  const score = dims.reduce((s, d) => s + d.got, 0);
+  const gaps = dims.filter((d) => !d.hit).sort((a, b) => b.weight - a.weight);
+
+  /* 英文词提醒：脚本的关键词评分会给「需求原文里出现」的组 +16，英文词会让评分偏队 */
+  const enWords = [...new Set((raw.match(/[A-Za-z][A-Za-z0-9_-]{3,}/g) || []).map((s) => s.toLowerCase()))]
+    .filter((w) => !/skill|skills|top|need/.test(w));
+  const notes = [];
+  if (enWords.length) {
+    notes.push(`需求原文里有英文词（${enWords.join('、')}）——脚本会给含这些词的组额外 +16 分（需求原文命中），英文词建议留给关键词组，需求原文用中文写`);
+  }
+  return { text: raw, score, dims, gaps, notes, ok: score >= 80 };
+}
+
+/** 打印需求体检结果（终端 + 建议） */
+function printNeedCheck(res) {
+  console.log(`\n## 需求体检　${res.score} / 100　${res.ok ? '✅ 可以进入关键词生成了' : '⚠️ 建议先补到 80 分左右'}\n`);
+  console.log(`需求原文：${res.text || '（空）'}\n`);
+  console.log('| 维度 | 得分 | 说明 |');
+  console.log('|------|------|------|');
+  for (const d of res.dims) {
+    console.log(`| ${d.name} | ${d.got}/${d.weight} | ${d.hit ? (d.got === d.weight ? '已命中' : d.note) : '缺：' + d.note.replace(/^缺：/, '')} |`);
+  }
+  if (res.gaps.length) {
+    console.log('\n### 还差什么（按权重排序，补一项加对应分）\n');
+    res.gaps.forEach((d, i) => console.log(`${i + 1}. **${d.name}（${d.weight} 分）**——${d.advice}`));
+  }
+  if (res.notes.length) {
+    console.log('\n### 注意\n');
+    for (const n of res.notes) console.log(`- ${n}`);
+  }
+}
+
 /** 打印候选关键词表（给人看的，确认前用） */
 function printKeywordTable(kw, analysis) {
   console.log(`\n## 候选关键词（检索前确认）\n\n需求：${kw.requirement || '（未填写）'}\n\n`);
@@ -3946,6 +4037,18 @@ const SOURCES = {
 };
 
 async function main() {
+  if (FLAGS.has('--need-check')) {
+    let text = NEED_CHECK || '';
+    if (text && existsSync(text)) {
+      try { const j = JSON.parse(readFileSync(text, 'utf8')); text = j.requirement || ''; } catch { /* 不是 JSON 就当需求原文用 */ }
+    }
+    if (!String(text).trim()) {
+      console.error('用法：--need-check "<需求原话>"　或　--need-check <关键词文件.json>');
+      process.exit(1);
+    }
+    printNeedCheck(checkRequirement(text));
+    return;
+  }
   if (RENDER_FROM) return renderOnly();
   if (DICT_FILE) return mergeDict(DICT_FILE);
   if (SOURCES_DROP) return dropSource(SOURCES_DROP);

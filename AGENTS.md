@@ -14,6 +14,7 @@
 8. **中文增强源只在关键词组含中文时启用**（`hasCJK`），英文需求零额外请求、零额外 GitHub 配额。
 9. **不往用户机器装任何软件**（不 `pip install`、不装 CLI）；缺依赖就报告缺什么，让用户决定。
 10. **两份文件不许改**：`references/skill-数据源.md`（用户手写笔记，内容一字不改）与 `references/registry-snapshot.md` 留在包内，只在 `SKILL.md` 留指针。
+11. **任何搜索需求都先体检再生成关键词**：`node scripts/skill-scan.mjs --need-check "<需求原话>"`，分数 < 80 就给用户 2–3 条具体修改建议并迭代，≥ 80 才生成关键词组（评分表见 `references/requirement-check.md`）。别跳过直接搜。
 
 ## 评分与数据口径（改代码时不能改的语义）
 

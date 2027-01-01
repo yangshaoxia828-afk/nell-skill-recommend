@@ -46,6 +46,7 @@ search*（skills.sh / ClawHub / KillerSkills / Linkly / 3 个浏览器站）
 | `--kw-confirm` | **关键词先确认再检索**：只分析不检索，打印候选表并落一份待确认 JSON；终端里现场确认，agent 环境停在确认这一步 |
 | `--kw-confirm-file <path>` | 待确认 JSON 落盘位置（默认与 `--kw-file` 同名 `.待确认.json`） |
 | `--extra-candidates <file>` | **网页搜索兜底候选**：JSON 数组或 `{candidates:[...]}`，每条给 `name`/`repo`/`url`/`desc`；能定位到 GitHub 仓库的解析出真实 skill slug 并进审计与排名，定位不到的只作线索 |
+| `--need-check <需求原话\|关键词文件>` | **需求体检**：只打分（0–100，7 个维度）+ 缺口建议，不生成关键词、不检索。建议 ≥80 分再进入关键词生成（见 `requirement-check.md`） |
 | `--serve [端口]` | **按需检索模式**：只检索最佳关键词组，其余组在页面上点一下才检索（默认端口 8977）。会启动本地服务并自动打开浏览器，Ctrl+C 停止 |
 | `--open` | 写完 HTML 后自动用系统默认浏览器打开结果页（macOS `open` / Windows `start` / Linux `xdg-open`） |
 | `--usage <file>` | 传入 token 用量 JSON，页面的「本次运行消耗」会显示（脚本自己测不到 LLM token） |
