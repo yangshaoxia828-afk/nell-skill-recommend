@@ -15,13 +15,15 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 
 | 维度 | 权重 | 命中判定（正则，见脚本 `NEED_RUBRIC`） | 没命中时给用户的建议 |
 |---|---|---|---|
-| 平台 / 生态 | 20 | 小红书/公众号/抖音/视频号/B站/知乎/微博/快手/YouTube/TikTok/Instagram/Twitter/Facebook/全平台 | 补上平台，或明确写「全平台」（写「全平台」只得 15） |
-| 任务阶段 | 20 | 选赛道/赛道/细分领域/起号/人设/账号定位/定位/内容选题/选题/竞品/对标/调研/验证/冷启动/涨粉/变现/矩阵/运营 | 写清阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现 |
-| 角色 / 场景 | 10 | 个人博主/个人/博主/创作者/团队/代运营/MCN/品牌/公司/商家/学生/新手/副业/独立 | 补一句你的角色 |
-| 要的产出物 | 15 | 调研/分析/验证/清单/方案/报告/模板/打分/评分/对比/建议/定位方案/选题库 | 说明要调研分析类还是生成类 |
+| 平台 / 生态 | 20 | 小红书/公众号/抖音/视频号/B站/知乎/微博/快手/YouTube/TikTok/Instagram/Twitter/Facebook/全平台 + Upwork/Fiverr/Freelancer/Freelance/Guru/TopTal/众包/接单平台/自由职业平台 | 补上平台，或明确写「全平台」（写「全平台」只得 15） |
+| 任务阶段 | 20 | 选赛道/赛道/细分领域/起号/人设/账号定位/定位/内容选题/选题/竞品/对标/调研/验证/冷启动/涨粉/变现/矩阵/运营 + 找单/接单/投标/提案/标书/面试/报价/外包/freelance/proposal | 写清阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现，或接单类的 找单 / 提案 / 面试报价 / 交付 |
+| 角色 / 场景 | 10 | 个人博主/个人/博主/创作者/团队/代运营/MCN/品牌/公司/商家/学生/新手/副业/独立 + 自由职业/接单者/外包/雇主/招聘 | 补一句你的角色（个人博主 / 代运营团队 / 品牌方，或自由职业者 / 雇主） |
+| 要的产出物 | 15 | 调研/分析/验证/清单/方案/报告/模板/打分/评分/对比/建议/定位方案/选题库 + 流程/框架/步骤/体系/方法 + 提案/proposal/求职信/标书/简历/职位描述 | 说明要调研分析类还是生成类 |
 | 排除项 | 15 | 不要/排除/除了/不需要/别给/避免/不含/去掉/不用 | 补一句「不要什么」 |
 | 语言偏好 | 10 | 中文/英文/中英文/双语/中文生态/英文生态/国产生态/海外 | 说明中文优先还是英文优先 |
 | 可验证目标 | 10 | 数字 + 个/组/条/周/天/月，TOP N，前 N，选出/筛出/目标是/输出 | 给个明确结果，例「选出 3 个候选赛道」 |
+
+**词表覆盖两类场景**：内容创作者（小红书 / 公众号 / 抖音…）和自由职业接单（Upwork / Fiverr / 接单平台 / 找单 / 提案）。**平台名本身就是生态维度**——接单场景写「在 Upwork 接单平台找单」能拿满 20 分，只写「接单」也算命中。
 
 **80 分是什么水平**：填满 5 项左右（平台 + 阶段 + 产出物 + 排除项 + 语言 = 80）。不用凑满分，别让用户写小作文。
 
@@ -34,6 +36,8 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 | 自媒体定位的 skill | 20 | 只有阶段，平台/角色/产出物/排除项/语言/目标全缺 |
 | 找自媒体选赛道/细分领域的 skill（niche finder），全平台通用，中英文生态都收 | 45 | 有平台（全平台 15）+ 阶段 20 + 语言 10；缺产出物、排除项、角色、目标 |
 | 我是个人博主，主做小红书和公众号，现在要选细分赛道：找能帮我做赛道调研、需求验证、竞品对比的 skill；不要内容生成、排版发布、采集 RPA；中文生态优先，英文也看；最后能选出 3 个候选赛道 | 100 | 无 |
+| 我是自由职业者，在 Upwork 接单平台找单；现在要找能帮我做求职提案和找单的 skill；不要游戏 3D 加密类外包；语言中英文都收；最后能选出 5 个候选 skill | 100 | 无（接单场景同样能跑满） |
+| 帮我查找 upwork 相关的 skill | 0 | 一句话需求在体检表里等于零信息，7 项全缺 |
 
 ## 迭代话术（给用户的三句话）
 
@@ -62,13 +66,13 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 ## 需求模板（给用户照着填）
 
 ```
-我是 <角色：个人博主 / 代运营团队 / 品牌方>，
-主做 <平台：小红书 / 公众号 / 抖音 / YouTube / 全平台>，
-现在要 <阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研>；
-找能帮我做 <要的产出物：赛道调研 / 需求验证 / 竞品对比> 的 skill；
-不要 <排除项：内容生成 / 排版发布 / 采集 RPA>；
+我是 <角色：自由职业者 / 个人博主 / 代运营团队 / 品牌方 / 雇主>，
+主做 <平台：Upwork 等接单平台 / 小红书 / 公众号 / 抖音 / YouTube / 全平台>，
+现在要 <阶段：找单写提案 / 面试报价 / 交付维护 / 选赛道 / 人设定位 / 内容选题 / 竞品调研>；
+找能帮我做 <要的产出物：求职提案 / 赛道调研 / 需求验证 / 竞品对比> 的 skill；
+不要 <排除项：游戏 3D 加密类外包 / 内容生成 / 排版发布 / 采集 RPA>；
 语言：<中文优先 / 英文优先 / 中英文都收>；
-最后要能 <可验证目标：选出 3 个候选赛道>。
+最后要能 <可验证目标：选出 3 个候选 skill>。
 ```
 
 ## 关键词方向预览（平台 / 阶段 → 会出什么词）
@@ -84,6 +88,9 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 | YouTube | youtube niche、youtube channel positioning |
 | TikTok | tiktok niche、tiktok growth |
 | 全平台 | niche finder、niche research、social media niche、creator niche、自媒体 定位 · 赛道 调研（中文） |
+| Upwork | upwork proposal、upwork job search、freelance proposal writing、upwork 接单 找单 |
+| Fiverr | fiverr gig、freelance gig setup、fiverr 卖家 |
+| 接单平台 | upwork proposal、freelance job search、接单 提案 找单、外包 报价 |
 
 **阶段**
 
@@ -93,6 +100,9 @@ node scripts/skill-scan.mjs --need-check 关键词文件.json     # 也可以直
 | 人设 / 账号定位 | personal branding、account positioning、creator positioning、自媒体 定位 |
 | 内容选题 | content ideas、content strategy、topic research、选题 库 |
 | 竞品 / 对标调研 | competitor analysis、social listening、竞品 分析 |
+| 找单 / 接单 | upwork job search、freelance job finder、upwork 找单 |
+| 写提案 / 投标 | upwork proposal、proposal writing、cover letter、upwork 提案 |
+| 面试 / 报价 | client interview prep、freelance rate negotiation、upwork 面试 报价 |
 
 > 这些只是**方向**。**确认需求文本之后**才按方向生成具体关键词组；不要体检完就直接生成关键词。
 

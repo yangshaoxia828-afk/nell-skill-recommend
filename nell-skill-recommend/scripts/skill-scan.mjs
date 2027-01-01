@@ -3252,23 +3252,23 @@ function printGroupReasons(analysis) {
 const NEED_RUBRIC = [
   {
     key: 'platform', name: '平台 / 生态', weight: 20,
-    re: /小红书|公众号|抖音|视频号|B站|哔哩哔哩|知乎|微博|快手|youtube|tiktok|instagram|twitter|facebook|全平台/i,
-    advice: '补上平台（小红书 / 公众号 / 抖音 / B站 / YouTube / TikTok）或者明确写「全平台」——平台决定要不要生成平台特化词',
+    re: /小红书|公众号|抖音|视频号|B站|哔哩哔哩|知乎|微博|快手|youtube|tiktok|instagram|twitter|facebook|全平台|upwork|fiverr|freelancer|freelance|guru|toptal|众包|接单平台|自由职业平台/i,
+    advice: '补上平台（小红书 / 公众号 / 抖音 / B站 / YouTube / TikTok / 接单平台如 Upwork）或者明确写「全平台」——平台决定要不要生成平台特化词',
   },
   {
     key: 'stage', name: '任务阶段', weight: 20,
-    re: /选赛道|赛道|细分领域|垂直领域|起号|人设|账号定位|定位|内容选题|选题|竞品|对标|调研|验证|冷启动|涨粉|变现|矩阵|运营/,
-    advice: '写清任务阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现——阶段决定关键词的动词层',
+    re: /选赛道|赛道|细分领域|垂直领域|起号|人设|账号定位|定位|内容选题|选题|竞品|对标|调研|验证|冷启动|涨粉|变现|矩阵|运营|找单|接单|投标|提案|标书|面试|报价|外包|freelance|proposal/i,
+    advice: '写清任务阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研 / 涨粉变现，或接单类的 找单 / 提案 / 面试报价 / 交付——阶段决定关键词的动词层',
   },
   {
     key: 'role', name: '角色 / 场景', weight: 10,
-    re: /个人博主|个人|博主|创作者|自媒体人|团队|代运营|MCN|品牌|公司|商家|学生|新手|副业|独立/,
-    advice: '补一句你的角色（个人博主 / 代运营团队 / 品牌方）——个人要选赛道，团队要批量定位',
+    re: /个人博主|个人|博主|创作者|自媒体人|团队|代运营|MCN|品牌|公司|商家|学生|新手|副业|独立|自由职业|接单者|外包|雇主|招聘/i,
+    advice: '补一句你的角色（个人博主 / 代运营团队 / 品牌方，或接单类的 自由职业者 / 雇主）——个人要选赛道，团队要批量定位；找单和招人关键词完全不同',
   },
   {
     key: 'deliverable', name: '要的产出物', weight: 15,
-    re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库|流程|框架|步骤|体系|方法/,
-    advice: '说明要调研分析类（赛道调研 / 需求验证 / 竞品对比）、生成类（写文案 / 出脚本）还是流程类（完整定位流程 / 定位框架）——决定关键词用哪类词',
+    re: /调研|分析|验证|清单|方案|报告|模板|打分|评分|对比|建议|定位方案|选题库|流程|框架|步骤|体系|方法|提案|proposal|求职信|标书|简历|职位描述/i,
+    advice: '说明要调研分析类（赛道调研 / 需求验证 / 竞品对比）、生成类（写文案 / 出脚本 / 写提案）还是流程类（完整定位流程 / 定位框架）——决定关键词用哪类词',
   },
   {
     key: 'exclude', name: '排除项（不要什么）', weight: 15,
@@ -3296,6 +3296,9 @@ const PLATFORM_HINTS = {
   YouTube: ['youtube niche', 'youtube channel positioning'],
   TikTok: ['tiktok niche', 'tiktok growth'],
   全平台: ['niche finder', 'niche research', 'social media niche', 'creator niche', '自媒体 定位 · 赛道 调研（中文）'],
+  upwork: ['upwork proposal', 'upwork job search', 'freelance proposal writing', 'upwork 接单 找单'],
+  fiverr: ['fiverr gig', 'freelance gig setup', 'fiverr 卖家'],
+  接单平台: ['upwork proposal', 'freelance job search', '接单 提案 找单', '外包 报价'],
 };
 
 /** 任务阶段 → 后续会生成的关键词方向（按需命中，松散匹配） */
@@ -3304,16 +3307,19 @@ const STAGE_HINTS = [
   { name: '人设 / 账号定位', re: /定位|人设/, words: ['personal branding', 'account positioning', 'creator positioning', '自媒体 定位'] },
   { name: '内容选题', re: /选题/, words: ['content ideas', 'content strategy', 'topic research', '选题 库'] },
   { name: '竞品 / 对标调研', re: /竞品|对标/, words: ['competitor analysis', 'social listening', '竞品 分析'] },
+  { name: '找单 / 接单', re: /找单|接单|投标/, words: ['upwork job search', 'freelance job finder', 'upwork 找单'] },
+  { name: '写提案 / 投标', re: /提案|标书|proposal/i, words: ['upwork proposal', 'proposal writing', 'cover letter', 'upwork 提案'] },
+  { name: '面试 / 报价', re: /面试|报价/, words: ['client interview prep', 'freelance rate negotiation', 'upwork 面试 报价'] },
 ];
 
 /** 需求模板（给用户照着填的） */
-const NEED_TEMPLATE = `我是 <角色：个人博主 / 代运营团队 / 品牌方>，
-主做 <平台：小红书 / 公众号 / 抖音 / YouTube / 全平台>，
-现在要 <阶段：选赛道 / 人设定位 / 内容选题 / 竞品调研>；
-找能帮我做 <要的产出物：赛道调研 / 需求验证 / 竞品对比> 的 skill；
-不要 <排除项：内容生成 / 排版发布 / 采集 RPA>；
+const NEED_TEMPLATE = `我是 <角色：自由职业者 / 个人博主 / 代运营团队 / 品牌方 / 雇主>，
+主做 <平台：Upwork 等接单平台 / 小红书 / 公众号 / 抖音 / YouTube / 全平台>，
+现在要 <阶段：找单写提案 / 面试报价 / 交付维护 / 选赛道 / 人设定位 / 内容选题 / 竞品调研>；
+找能帮我做 <要的产出物：求职提案 / 赛道调研 / 需求验证 / 竞品对比> 的 skill；
+不要 <排除项：游戏 3D 加密类外包 / 内容生成 / 排版发布 / 采集 RPA>；
 语言：<中文优先 / 英文优先 / 中英文都收>；
-最后要能 <可验证目标：选出 3 个候选赛道>。`;
+最后要能 <可验证目标：选出 3 个候选 skill>。`;
 
 /** 体检一条需求原话，返回分数、各项得分与缺口建议 */
 function checkRequirement(text) {
